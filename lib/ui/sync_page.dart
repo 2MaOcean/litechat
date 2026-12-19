@@ -328,6 +328,7 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
           requiredField: true,
         );
       }
+      if (!mounted) return;
     }
     if (!mounted) return;
     final mode = await showDialog<String>(

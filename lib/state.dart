@@ -199,6 +199,7 @@ class ChatController extends ChangeNotifier {
   /// 发送消息并开始生成。返回新增的用户消息。
   Future<void> sendMessage(Conversation conv, String text) async {
     if (_generatingActive) return;
+    if (text.trim().isEmpty) return;
     final provider = data.providerById(conv.providerId) ?? data.activeProvider;
     if (provider == null) {
       errorMessage = '还没有配置模型服务商，请先到设置中添加';
