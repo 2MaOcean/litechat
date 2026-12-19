@@ -297,11 +297,10 @@ class ChatController extends ChangeNotifier {
     conv.messages.add(current);
     conv.currentLeafId = current.id;
     conv.updatedAt = nowMs();
-    await store.saveConversation(conv);
-
     final cancel = StreamController<void>();
     _cancelController = cancel;
     notifyListeners();
+    await store.saveConversation(conv);
 
     final registry = ToolRegistry(data);
     final tools = p.toolsEnabled
