@@ -406,7 +406,8 @@ class _EmptyConversation extends StatelessWidget {
           physics: const NeverScrollableScrollPhysics(),
           mainAxisSpacing: 8,
           crossAxisSpacing: 8,
-          childAspectRatio: MediaQuery.sizeOf(context).width > 700 ? 5.2 : 6.0,
+          // 固定高度，避免窄屏 / 大字体下两行文字撑破卡片
+          mainAxisExtent: 64,
           children: [
             for (final s in suggestions)
               _SuggestionCard(
