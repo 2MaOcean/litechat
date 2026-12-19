@@ -248,10 +248,24 @@ class ChatController extends ChangeNotifier {
     }
     final node = conv.messageById(fromNodeId ?? conv.currentLeafId);
     if (node == null) return;
-    // 助手回复节点：回到它的父节点重新生成；用户节点：在其后生成
-    final parent = node.isUser ? node : conv.messageById(node.parentId);
-    if (parent == null) return;
-    conv.currentLeafId = parent.id;
+    // 用户消息：在其后直接生成新回复分支；
+    // 助手回复或工具结果：向上找到最近的一条用户消息，再重新生成整轮回复。
+    ChatMessage anchor = node;
+    if (!anchor.isUser) {
+      String? cursor = anchor.parentId;
+      final guard = <String>{};
+      while (cursor != null && guard.add(cursor)) {
+        final candidate = conv.messageById(cursor);
+        if (candidate == null) break;
+        if (candidate.isUser) {
+          anchor = candidate;
+          break;
+        }
+        cursor = candidate.parentId;
+      }
+    }
+    if (!anchor.isUser) return;
+    conv.currentLeafId = anchor.id;
     await generateReply(conv, provider: provider, model: conv.model);
   }
 
@@ -271,6 +285,8 @@ class ChatController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    _generatingActive = true;
+    _generating[conv.id] = true;
     var current = ChatMessage(
       id: newId(),
       parentId: conv.currentLeafId,
@@ -283,8 +299,6 @@ class ChatController extends ChangeNotifier {
     conv.updatedAt = nowMs();
     await store.saveConversation(conv);
 
-    _generatingActive = true;
-    _generating[conv.id] = true;
     final cancel = StreamController<void>();
     _cancelController = cancel;
     notifyListeners();
