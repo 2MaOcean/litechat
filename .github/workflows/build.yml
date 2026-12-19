@@ -29,6 +29,27 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
           channel: stable
           cache: true
+      - name: Cache keystore
+        uses: actions/cache@v4
+        with:
+          path: android/app/litechat-release.jks
+          key: litechat-keystore-v1
+      - name: Keystore + key.properties
+        shell: bash
+        run: |
+          mkdir -p android/app
+          if [ ! -f android/app/litechat-release.jks ]; then
+            keytool -genkeypair -v \
+              -keystore android/app/litechat-release.jks \
+              -alias litechat -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass litechat-release-2026 -keypass litechat-release-2026 \
+              -dname "CN=LiteChat, OU=Dev, O=LiteChat, L=Beijing, S=Beijing, C=CN"
+          fi
+          printf '%s\n' \
+            "storeFile=litechat-release.jks" \
+            "storePassword=litechat-release-2026" \
+            "keyAlias=litechat" \
+            "keyPassword=litechat-release-2026" > android/key.properties
       - name: Build APK
         run: |
           flutter pub get
