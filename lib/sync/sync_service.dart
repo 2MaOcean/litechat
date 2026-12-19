@@ -193,9 +193,9 @@ class SyncService {
       final merged = remoteData == null
           ? local
           : MergeEngine.merge(local, remoteData);
-      // 合并结果与本地不同（有远端更新），或云端为空时才上传；
+      // 合并结果比云端多了内容（本地有改动）或云端为空时才上传；
       // 每次加密都会使用新随机数，因此不能比较密文字节判断是否有变化。
-      final changed = remoteData == null || !_dataEquivalent(merged, local);
+      final changed = remoteData == null || !_dataEquivalent(merged, remoteData);
       var uploaded = false;
       if (changed) {
         final mergedBytes = await SyncPack.encode(
