@@ -1,0 +1,511 @@
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart' hide Provider;
+
+import '../models.dart';
+import '../state.dart';
+import 'common.dart';
+
+class ProvidersPage extends StatelessWidget {
+  const ProvidersPage({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = context.watch<ChatController>();
+    final providers = controller.data.settings.providers;
+    return Scaffold(
+      appBar: AppBar(title: const Text('服务商')),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => _edit(context, controller, null),
+        icon: const Icon(Icons.add_rounded),
+        label: const Text('添加服务商'),
+      ),
+      body: providers.isEmpty
+          ? EmptyState(
+              icon: Icons.hub_outlined,
+              title: '还没有服务商',
+              subtitle: '添加任意 OpenAI 兼容接口：\nDeepSeek、OpenAI、硅基流动、OpenRouter、本地 Ollama / LM Studio 等',
+              action: FilledButton.icon(
+                onPressed: () => _edit(context, controller, null),
+                icon: const Icon(Icons.add_rounded),
+                label: const Text('添加服务商'),
+              ),
+            )
+          : ListView(
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 90),
+              children: [
+                for (final p in providers)
+                  SettingCard(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                      child: Row(
+                        children: [
+                          Icon(
+                            p.id == controller.data.settings.activeProviderId
+                                ? Icons.radio_button_checked_rounded
+                                : Icons.radio_button_unchecked_rounded,
+                            color: p.id ==
+                                    controller.data.settings.activeProviderId
+                                ? Theme.of(context).colorScheme.primary
+                                : Theme.of(context).colorScheme.onSurfaceVariant,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: InkWell(
+                              onTap: () async {
+                                await controller.setActiveProvider(p.id);
+                                if (context.mounted) showToast(context, '默认服务商已切换');
+                              },
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    p.name,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .bodyLarge
+                                        ?.copyWith(fontWeight: FontWeight.w600),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    p.baseUrl.isEmpty ? '未填写 Base URL' : p.baseUrl,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          color: Theme.of(context)
+                                              .colorScheme
+                                              .onSurfaceVariant,
+                                        ),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Wrap(
+                                    spacing: 4,
+                                    runSpacing: 4,
+                                    children: [
+                                      if (p.model.isNotEmpty)
+                                        Pill(p.model, icon: Icons.bolt_rounded),
+                                      if (p.apiKey.isEmpty)
+                                        Pill(
+                                          '未填 API Key',
+                                          color: Theme.of(context).colorScheme.error,
+                                        ),
+                                      if (!p.toolsEnabled)
+                                        const Pill('工具关闭'),
+                                    ],
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          PopupMenuButton<String>(
+                            onSelected: (v) => _onAction(
+                              context,
+                              controller,
+                              p,
+                              v,
+                            ),
+                            itemBuilder: (_) => const [
+                              PopupMenuItem(value: 'edit', child: Text('编辑')),
+                              PopupMenuItem(value: 'test', child: Text('获取模型列表')),
+                              PopupMenuItem(value: 'delete', child: Text('删除')),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+                  child: Text(
+                    '提示：API Key 保存在本机安全存储中；开启「同步包包含 API Key」后，Key 会随加密同步包一起同步到其他设备（同步包以你的同步密码加密）。',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Future<void> _onAction(
+    BuildContext context,
+    ChatController controller,
+    Provider p,
+    String action,
+  ) async {
+    switch (action) {
+      case 'edit':
+        await _edit(context, controller, p);
+        break;
+      case 'test':
+        await _fetchModels(context, controller, p);
+        break;
+      case 'delete':
+        final ok = await confirmDialog(
+          context,
+          title: '删除服务商',
+          message: '确定删除「${p.name}」吗？',
+          confirmText: '删除',
+          destructive: true,
+        );
+        if (ok) {
+          await controller.deleteProvider(p);
+        }
+        break;
+    }
+  }
+
+  Future<void> _fetchModels(
+    BuildContext context,
+    ChatController controller,
+    Provider p,
+  ) async {
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => const Center(child: CircularProgressIndicator()),
+    );
+    try {
+      final models = await controller.api.listModels(p);
+      if (!context.mounted) return;
+      Navigator.of(context).pop();
+      showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        builder: (_) => _ModelsResultSheet(
+          models: models,
+          onPick: (m) async {
+            final updated = p.clone()..models = models..model = m;
+            await controller.saveProvider(updated);
+            if (context.mounted) {
+              Navigator.of(context).pop();
+              showToast(context, '已选择 $m');
+            }
+          },
+        ),
+      );
+    } catch (e) {
+      if (!context.mounted) return;
+      Navigator.of(context).pop();
+      showToast(context, e.toString(), error: true);
+    }
+  }
+
+  Future<void> _edit(
+    BuildContext context,
+    ChatController controller,
+    Provider? existing,
+  ) async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ProviderEditPage(existing: existing),
+      ),
+    );
+  }
+}
+
+class _ModelsResultSheet extends StatelessWidget {
+  const _ModelsResultSheet({required this.models, required this.onPick});
+  final List<String> models;
+  final void Function(String model) onPick;
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * 0.7,
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 14, 8, 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '获取到 ${models.length} 个模型',
+                      style: theme.textTheme.titleMedium,
+                    ),
+                  ),
+                  IconButton(
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.pop(context),
+                  ),
+                ],
+              ),
+            ),
+            if (models.isEmpty)
+              const Padding(
+                padding: EdgeInsets.all(24),
+                child: Text('接口返回了空的模型列表'),
+              )
+            else
+              Flexible(
+                child: ListView.builder(
+                  shrinkWrap: true,
+                  itemCount: models.length,
+                  itemBuilder: (_, i) => ListTile(
+                    dense: true,
+                    title: Text(models[i]),
+                    onTap: () => onPick(models[i]),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ProviderEditPage extends StatefulWidget {
+  const ProviderEditPage({super.key, this.existing});
+  final Provider? existing;
+
+  @override
+  State<ProviderEditPage> createState() => _ProviderEditPageState();
+}
+
+class _ProviderEditPageState extends State<ProviderEditPage> {
+  late final TextEditingController _name;
+  late final TextEditingController _baseUrl;
+  late final TextEditingController _apiKey;
+  late final TextEditingController _model;
+  late final TextEditingController _modelsText;
+  late bool _toolsEnabled;
+  bool _testing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final e = widget.existing;
+    _name = TextEditingController(text: e?.name ?? '');
+    _baseUrl = TextEditingController(text: e?.baseUrl ?? '');
+    _apiKey = TextEditingController(text: e?.apiKey ?? '');
+    _model = TextEditingController(text: e?.model ?? '');
+    _modelsText = TextEditingController(text: e?.models.join('\n') ?? '');
+    _toolsEnabled = e?.toolsEnabled ?? true;
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    _baseUrl.dispose();
+    _apiKey.dispose();
+    _model.dispose();
+    _modelsText.dispose();
+    super.dispose();
+  }
+
+  Provider _collect() {
+    final existing = widget.existing;
+    final provider = existing?.clone() ?? Provider(id: newId(), name: '', baseUrl: '');
+    provider.name = _name.text.trim().isEmpty ? '未命名服务' : _name.text.trim();
+    provider.baseUrl = _baseUrl.text.trim();
+    provider.apiKey = _apiKey.text.trim();
+    provider.model = _model.text.trim();
+    provider.models = _modelsText.text
+        .split('\n')
+        .map((e) => e.trim())
+        .where((e) => e.isNotEmpty)
+        .toSet()
+        .toList();
+    if (provider.model.isNotEmpty && !provider.models.contains(provider.model)) {
+      provider.models.insert(0, provider.model);
+    }
+    provider.toolsEnabled = _toolsEnabled;
+    return provider;
+  }
+
+  Future<void> _save() async {
+    final controller = context.read<ChatController>();
+    final provider = _collect();
+    if (provider.baseUrl.isEmpty) {
+      showToast(context, '请填写 Base URL', error: true);
+      return;
+    }
+    await controller.saveProvider(provider);
+    if (context.mounted) {
+      showToast(context, '已保存');
+      Navigator.pop(context);
+    }
+  }
+
+  Future<void> _fetchModels() async {
+    final controller = context.read<ChatController>();
+    final provider = _collect();
+    if (provider.baseUrl.isEmpty) {
+      showToast(context, '请先填写 Base URL', error: true);
+      return;
+    }
+    setState(() => _testing = true);
+    try {
+      final models = await controller.api.listModels(provider);
+      if (!mounted) return;
+      setState(() {
+        _testing = false;
+        _modelsText.text = models.join('\n');
+        if (_model.text.trim().isEmpty && models.isNotEmpty) {
+          _model.text = models.first;
+        }
+      });
+      showToast(context, '获取到 ${models.length} 个模型');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _testing = false);
+      showToast(context, e.toString(), error: true);
+    }
+  }
+
+  static const _presets = <String, String>{
+    'DeepSeek': 'https://api.deepseek.com',
+    'OpenAI': 'https://api.openai.com',
+    '硅基流动': 'https://api.siliconflow.cn',
+    'OpenRouter': 'https://openrouter.ai/api',
+    'Ollama (本地)': 'http://127.0.0.1:11434',
+    'LM Studio (本地)': 'http://127.0.0.1:1234',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(widget.existing == null ? '添加服务商' : '编辑服务商'),
+        actions: [
+          TextButton(onPressed: _save, child: const Text('保存')),
+        ],
+      ),
+      body: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
+        children: [
+          if (widget.existing == null) ...[
+            Text(
+              '快速填入',
+              style: theme.textTheme.labelMedium?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final entry in _presets.entries)
+                  ActionChip(
+                    label: Text(entry.key),
+                    onPressed: () {
+                      setState(() {
+                        if (_name.text.trim().isEmpty) _name.text = entry.key;
+                        _baseUrl.text = entry.value;
+                      });
+                    },
+                  ),
+              ],
+            ),
+            const SizedBox(height: 16),
+          ],
+          TextField(
+            controller: _name,
+            decoration: const InputDecoration(
+              labelText: '名称',
+              hintText: '例如：DeepSeek',
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _baseUrl,
+            keyboardType: TextInputType.url,
+            decoration: const InputDecoration(
+              labelText: 'Base URL',
+              hintText: 'https://api.deepseek.com',
+              helperText: '填写服务根地址即可，程序会自动补全 /v1/chat/completions（也支持直接填完整接口地址）',
+              helperMaxLines: 3,
+            ),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _apiKey,
+            obscureText: true,
+            decoration: const InputDecoration(
+              labelText: 'API Key',
+              hintText: 'sk-…（本地模型可留空）',
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _model,
+                  decoration: const InputDecoration(
+                    labelText: '默认模型',
+                    hintText: 'deepseek-chat',
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: OutlinedButton(
+                  onPressed: _testing ? null : _fetchModels,
+                  child: _testing
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Text('获取模型'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _modelsText,
+            maxLines: 5,
+            minLines: 3,
+            decoration: const InputDecoration(
+              labelText: '可用模型（每行一个）',
+              hintText: 'deepseek-chat\ndeepseek-reasoner',
+              helperText: '点「获取模型」会从接口拉取并填入这里；也可以手动填写',
+              helperMaxLines: 3,
+            ),
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('启用工具调用'),
+            subtitle: const Text('让模型使用记忆读写与工作区文件工具；不支持 function calling 的服务请关闭'),
+            value: _toolsEnabled,
+            onChanged: (v) => setState(() => _toolsEnabled = v),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            '接口地址示例：\n'
+            'https://api.deepseek.com → https://api.deepseek.com/v1/chat/completions\n'
+            'https://openrouter.ai/api → https://openrouter.ai/api/v1/chat/completions\n'
+            'http://192.168.1.10:11434 → http://192.168.1.10:11434/v1/chat/completions',
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+              height: 1.5,
+            ),
+          ),
+          const SizedBox(height: 16),
+          if (widget.existing == null)
+            FilledButton.icon(
+              onPressed: _save,
+              icon: const Icon(Icons.check_rounded),
+              label: const Text('保存服务商'),
+            ),
+        ],
+      ),
+    );
+  }
+}

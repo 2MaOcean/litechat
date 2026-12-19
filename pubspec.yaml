@@ -1,0 +1,46 @@
+name: litechat
+description: "LiteChat — 轻量的多端 AI 聊天客户端，支持自定义 API、加密网盘同步。"
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.14.3
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  http: ^1.7.0
+  provider: ^6.1.6
+  path_provider: ^2.1.7
+  path: ^1.9.1
+  flutter_secure_storage: ^11.2.0
+  file_picker: ^13.6.3
+  flutter_markdown_plus: ^1.1.0
+  markdown: ^7.4.0
+  cryptography: ^2.9.0
+  archive: ^4.7.1
+  url_launcher: ^6.3.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  test: ^1.25.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter:
+  uses-material-design: true
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  remove_alpha_ios: true
+  image_path: "assets/icon.png"
+  windows:
+    generate: true
+    image_path: "assets/icon.png"
+    icon_size: 256
+  macos:
+    generate: true
+    image_path: "assets/icon.png"
