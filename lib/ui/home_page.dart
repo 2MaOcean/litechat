@@ -28,7 +28,10 @@ class _HomePageState extends State<HomePage> {
 
     Widget buildBody() {
       if (conv == null) {
-        return const ChatPage(conversation: null);
+        return ChatPage(
+          conversation: null,
+          onOpenMenu: wide ? null : () => _scaffoldKey.currentState?.openDrawer(),
+        );
       }
       return ChatPage(
         key: ValueKey(conv.id),

@@ -101,6 +101,8 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
         _syncPassword.text,
         remember: _rememberPassword,
       );
+    } else if (!_rememberPassword) {
+      await c.secrets.delete(SecretStore.syncPasswordKey);
     }
     if (mounted) showToast(context, '同步设置已保存');
   }
