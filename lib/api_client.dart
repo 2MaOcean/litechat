@@ -278,6 +278,9 @@ class ChatApiClient {
     try {
       _handleChunk(jsonDecode(data), result, toolBuffers, onDelta, onToolCall);
       onChunk();
+    } on ApiException {
+      // 服务端在流里返回了明确的错误（例如额度不足 / 模型不存在），需要交给上层显示
+      rethrow;
     } catch (_) {
       // 忽略无法解析的行；无效信息不会影响最终结果
     }
