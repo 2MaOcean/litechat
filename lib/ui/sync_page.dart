@@ -211,6 +211,17 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
         _status = 'OneDrive 登录成功';
       });
       showToast(context, 'OneDrive 登录成功');
+      if (_syncPassword.text.isNotEmpty) {
+        // 登录后自动识别云端同步包并立即同步
+        await _sync();
+      } else {
+        // 如果没有填写密码，尝试读取已记住的同步密码
+        final saved = await _controller.syncService.getSyncPassword();
+        if (saved != null && saved.isNotEmpty && mounted) {
+          _syncPassword.text = saved;
+          await _sync();
+        }
+      }
     } catch (e) {
       if (!mounted) return;
       setState(() {
