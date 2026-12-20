@@ -146,6 +146,29 @@ void main() {
     test('identical data compares equal regardless of order', () {
       final a = sampleData();
       final b = sampleData();
+      // 两次 sampleData() 的 nowMs() 可能相差几毫秒，先对齐时间戳再比较。
+      b.settings.updatedAt = a.settings.updatedAt;
+      for (var i = 0; i < b.settings.providers.length; i++) {
+        b.settings.providers[i].updatedAt = a.settings.providers[i].updatedAt;
+      }
+      for (var i = 0; i < b.personas.length; i++) {
+        b.personas[i].updatedAt = a.personas[i].updatedAt;
+      }
+      for (var i = 0; i < b.memories.length; i++) {
+        b.memories[i].createdAt = a.memories[i].createdAt;
+        b.memories[i].updatedAt = a.memories[i].updatedAt;
+      }
+      for (var i = 0; i < b.files.length; i++) {
+        b.files[i].updatedAt = a.files[i].updatedAt;
+      }
+      final bc = b.conversations.first;
+      final ac = a.conversations.first;
+      bc.createdAt = ac.createdAt;
+      bc.updatedAt = ac.updatedAt;
+      for (var i = 0; i < bc.messages.length; i++) {
+        bc.messages[i].createdAt = ac.messages[i].createdAt;
+        bc.messages[i].updatedAt = ac.messages[i].updatedAt;
+      }
       b.conversations.first.messages = b.conversations.first.messages.reversed.toList();
       b.settings.providers = b.settings.providers.reversed.toList();
       b.personas = b.personas.reversed.toList();

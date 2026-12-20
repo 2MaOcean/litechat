@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart' hide Provider;
+import 'package:url_launcher/url_launcher.dart';
 
 import '../models.dart';
 import '../state.dart';
@@ -279,6 +282,10 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
   late final TextEditingController _modelsText;
   late bool _toolsEnabled;
   bool _testing = false;
+  late String _format;
+  late String _authMode;
+  String? _signedInLabel;
+  bool _loginBusy = false;
 
   @override
   void initState() {
@@ -290,6 +297,15 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
     _model = TextEditingController(text: e?.model ?? '');
     _modelsText = TextEditingController(text: e?.models.join('\n') ?? '');
     _toolsEnabled = e?.toolsEnabled ?? true;
+    _format = e?.format ?? 'openai';
+    _authMode = e?.authMode ?? 'apiKey';
+    _loadLoginLabel();
+  }
+
+  Future<void> _loadLoginLabel() async {
+    final controller = context.read<ChatController>();
+    final label = await controller.subscriptionLabel(_authMode);
+    if (mounted) setState(() => _signedInLabel = label);
   }
 
   @override
@@ -319,6 +335,8 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
       provider.models.insert(0, provider.model);
     }
     provider.toolsEnabled = _toolsEnabled;
+    provider.format = _format;
+    provider.authMode = _authMode;
     return provider;
   }
 
@@ -326,8 +344,18 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
     final controller = context.read<ChatController>();
     final provider = _collect();
     if (provider.baseUrl.isEmpty) {
-      showToast(context, '请填写 Base URL', error: true);
-      return;
+      if (_authMode == 'openai-oauth') {
+        provider.baseUrl = 'https://chatgpt.com/backend-api/codex';
+      } else if (_format == 'anthropic' || _authMode == 'claude-oauth') {
+        provider.baseUrl = 'https://api.anthropic.com';
+      } else {
+        showToast(context, '请填写 Base URL', error: true);
+        return;
+      }
+    }
+    if (provider.apiKey.isEmpty &&
+        _authMode == 'apiKey') {
+      provider.apiKey = '';
     }
     await controller.saveProvider(provider);
     if (context.mounted) {
@@ -360,6 +388,64 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
       setState(() => _testing = false);
       showToast(context, e.toString(), error: true);
     }
+  }
+
+  Future<void> _loginSubscription() async {
+    if (_loginBusy) return;
+    final controller = context.read<ChatController>();
+    final isOpenAi = _authMode == 'openai-oauth';
+    setState(() => _loginBusy = true);
+    try {
+      if (isOpenAi) {
+        final login = controller.startOpenAiLogin();
+        final callback = controller.openAiCallbackReceiver(login.state);
+        await launchUrl(
+          Uri.parse(login.authorizeUrl),
+          mode: LaunchMode.externalApplication,
+        );
+        final code = await callback;
+        await controller.completeOpenAiLogin(
+          code: code,
+          verifier: login.verifier,
+        );
+      } else {
+        final login = controller.startClaudeLogin();
+        final pasted = await textInputDialog(
+          context,
+          title: '粘贴 Claude 授权码',
+          description:
+              '已在浏览器打开 Claude 登录页。授权后复制页面显示的授权码并粘贴到这里。',
+          hint: 'code#state',
+          requiredField: true,
+          confirmText: '完成登录',
+        );
+        if (pasted == null) return;
+        await controller.completeClaudeLogin(
+          pasted: pasted,
+          verifier: login.verifier,
+          state: login.state,
+        );
+      }
+      await _loadLoginLabel();
+      if (mounted) {
+        showToast(context, '已登录订阅账号');
+        final provider = _collect();
+        provider.format = _format;
+        provider.authMode = _authMode;
+        await controller.saveProvider(provider);
+      }
+    } catch (e) {
+      if (mounted) showToast(context, '$e', error: true);
+    } finally {
+      if (mounted) setState(() => _loginBusy = false);
+    }
+  }
+
+  Future<void> _signOutSubscription() async {
+    final controller = context.read<ChatController>();
+    await controller.signOutSubscription(_authMode);
+    await _loadLoginLabel();
+    if (mounted) showToast(context, '已退出订阅登录');
   }
 
   static const _presets = <String, String>{
@@ -429,14 +515,112 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
             ),
           ),
           const SizedBox(height: 12),
-          TextField(
-            controller: _apiKey,
-            obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'API Key',
-              hintText: 'sk-…（本地模型可留空）',
-            ),
+          Text('接口格式', style: theme.textTheme.labelMedium),
+          const SizedBox(height: 6),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'openai', label: Text('OpenAI 兼容')),
+              ButtonSegment(value: 'anthropic', label: Text('Claude 原生')),
+            ],
+            selected: {_format},
+            showSelectedIcon: false,
+            onSelectionChanged: (v) {
+              setState(() {
+                _format = v.first;
+                if (_format == 'anthropic' && _authMode == 'openai-oauth') {
+                  _authMode = 'apiKey';
+                }
+                if (_format == 'anthropic' && _baseUrl.text.trim().isEmpty) {
+                  _baseUrl.text = 'https://api.anthropic.com';
+                }
+                _loadLoginLabel();
+              });
+            },
           ),
+          const SizedBox(height: 12),
+          Text('鉴权方式', style: theme.textTheme.labelMedium),
+          const SizedBox(height: 6),
+          SegmentedButton<String>(
+            segments: const [
+              ButtonSegment(value: 'apiKey', label: Text('API Key')),
+              ButtonSegment(value: 'openai-oauth', label: Text('ChatGPT 订阅')),
+              ButtonSegment(value: 'claude-oauth', label: Text('Claude 订阅')),
+            ],
+            selected: {_authMode},
+            showSelectedIcon: false,
+            onSelectionChanged: (v) {
+              setState(() {
+                _authMode = v.first;
+                if (_authMode == 'claude-oauth') {
+                  _format = 'anthropic';
+                  if (_baseUrl.text.trim().isEmpty) {
+                    _baseUrl.text = 'https://api.anthropic.com';
+                  }
+                } else if (_authMode == 'openai-oauth') {
+                  _format = 'openai';
+                  if (_baseUrl.text.trim().isEmpty) {
+                    _baseUrl.text = 'https://chatgpt.com/backend-api/codex';
+                  }
+                }
+                _loadLoginLabel();
+              });
+            },
+          ),
+          if (_authMode != 'apiKey') ...[
+            const SizedBox(height: 10),
+            SettingCard(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      _signedInLabel == null
+                          ? '尚未登录'
+                          : '已登录：$_signedInLabel',
+                      style: theme.textTheme.bodyMedium,
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: _loginBusy ? null : _loginSubscription,
+                          icon: const Icon(Icons.login_rounded, size: 18),
+                          label: Text(_signedInLabel == null ? '登录订阅账号' : '重新登录'),
+                        ),
+                        if (_signedInLabel != null)
+                          TextButton(
+                            onPressed: _loginBusy ? null : _signOutSubscription,
+                            child: const Text('退出登录'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      _authMode == 'openai-oauth'
+                          ? '使用 ChatGPT Plus / Pro 订阅额度（与 Codex CLI 相同的 OAuth 公共客户端）。订阅登录数据只保存在本机安全存储中，不会进入同步包。'
+                          : '使用 Claude Pro / Max 订阅额度（与 Claude Code 相同的 OAuth）。登录时在浏览器页面授权后，把页面显示的授权码粘贴回来。订阅登录数据只保存在本机安全存储中。',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                        height: 1.45,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ] else ...[
+            const SizedBox(height: 12),
+            TextField(
+              controller: _apiKey,
+              obscureText: true,
+              decoration: const InputDecoration(
+                labelText: 'API Key',
+                hintText: 'sk-…（本地模型可留空）',
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,

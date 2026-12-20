@@ -232,6 +232,12 @@ class MergeEngine {
       merged.tempPersonaId = newer.tempPersonaId;
       merged.tempRequirementEnabled = newer.tempRequirementEnabled;
       merged.tempRequirement = newer.tempRequirement;
+      merged.reasoningEffort = newer.reasoningEffort;
+      merged.temperature = newer.temperature;
+      merged.topP = newer.topP;
+      merged.maxTokens = newer.maxTokens;
+      merged.contextSummary = newer.contextSummary;
+      merged.contextSummaryThrough = newer.contextSummaryThrough;
       merged.currentLeafId = newer.currentLeafId;
       merged.createdAt =
           a.createdAt < b.createdAt ? a.createdAt : b.createdAt;

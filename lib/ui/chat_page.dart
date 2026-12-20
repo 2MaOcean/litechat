@@ -1,11 +1,16 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../attachments.dart';
 import '../models.dart';
 import '../state.dart';
+import '../voice.dart';
 import 'chat_settings_sheet.dart';
 import 'common.dart';
 import 'home_page.dart';
@@ -26,12 +31,207 @@ class _ChatPageState extends State<ChatPage> {
   final ScrollController _scroll = ScrollController();
   bool _atBottom = true;
 
+  final AttachmentPicker _picker = AttachmentPicker();
+  final VoiceService _voice = sharedVoice;
+  ChatController? _voiceController;
+  bool _wasGenerating = false;
+  String? _spokenMessageId;
+  final List<MessageAttachment> _pending = [];
+  bool _listening = false;
+  bool _recording = false;
+  String _voicePartial = '';
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final controller = context.read<ChatController>();
+    if (!identical(controller, _voiceController)) {
+      _voiceController?.removeListener(_onVoiceControllerChanged);
+      _voiceController = controller;
+      controller.addListener(_onVoiceControllerChanged);
+    }
+  }
+
+  void _onVoiceControllerChanged() {
+    final controller = _voiceController;
+    if (controller == null || !mounted) return;
+    final conv = widget.conversation;
+    if (conv == null) return;
+    final generating = controller.isGenerating(conv.id);
+    if (generating) {
+      _wasGenerating = true;
+      return;
+    }
+    if (!_wasGenerating) return;
+    _wasGenerating = false;
+    if (!controller.data.settings.voiceAutoSpeak) return;
+    final leaf = conv.messageById(conv.currentLeafId);
+    if (leaf == null || !leaf.isAssistant || leaf.content.trim().isEmpty) return;
+    if (_spokenMessageId == leaf.id) return;
+    _spokenMessageId = leaf.id;
+    _voice.speak(
+      leaf.content,
+      language: _ttsLanguage(leaf.content),
+    );
+  }
+
+  String _ttsLanguage(String text) {
+    for (final rune in text.runes) {
+      if (rune >= 0x4E00 && rune <= 0x9FFF) return 'zh-CN';
+    }
+    return 'en-US';
+  }
+
   @override
   void dispose() {
+    _voiceController?.removeListener(_onVoiceControllerChanged);
+    _voice.stopSpeaking();
     _input.dispose();
     _inputFocus.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  Future<void> _addAttachment(Future<MessageAttachment?> Function() pick) async {
+    try {
+      final attachment = await pick();
+      if (attachment == null) return;
+      if (!mounted) return;
+      setState(() => _pending.add(attachment));
+    } catch (e) {
+      if (mounted) showToast(context, '$e', error: true);
+    }
+  }
+
+  Future<void> _showAttachMenu() async {
+    final controller = context.read<ChatController>();
+    final isOpenAiSubscription = (controller.data
+            .providerById(widget.conversation?.providerId)
+            ?.authMode ??
+        controller.data.activeProvider?.authMode) ==
+        'openai-oauth';
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: const Icon(Icons.image_outlined),
+              title: const Text('图片'),
+              subtitle: const Text('JPG / PNG / WebP，发送给支持视觉的模型'),
+              onTap: () => Navigator.pop(ctx, 'image'),
+            ),
+            if (!isOpenAiSubscription)
+              ListTile(
+                leading: const Icon(Icons.audiotrack_rounded),
+                title: const Text('音频'),
+                subtitle: const Text('WAV / MP3 等，发送给支持音频的模型'),
+                onTap: () => Navigator.pop(ctx, 'audio'),
+              ),
+            ListTile(
+              leading: const Icon(Icons.videocam_outlined),
+              title: const Text('视频'),
+              subtitle: const Text('当前接口不能直接解析视频，会作为附件说明发送'),
+              onTap: () => Navigator.pop(ctx, 'video'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (choice == null || !mounted) return;
+    switch (choice) {
+      case 'image':
+        await _addAttachment(_picker.pickImage);
+      case 'audio':
+        await _addAttachment(_picker.pickAudioOrFile);
+      case 'video':
+        await _addAttachment(_picker.pickVideo);
+    }
+  }
+
+  Future<void> _toggleListening() async {
+    if (_listening) {
+      await _voice.stopListening();
+      setState(() {
+        _listening = false;
+        _voicePartial = '';
+      });
+      return;
+    }
+    final controller = context.read<ChatController>();
+    final started = await _voice.startListening(
+      onPartial: (text) {
+        if (mounted) setState(() => _voicePartial = text);
+      },
+      onDone: (text) async {
+        if (!mounted) return;
+        setState(() {
+          _listening = false;
+          _voicePartial = '';
+        });
+        final recognized = text.trim();
+        if (recognized.isEmpty) return;
+        _input.text = _input.text.trim().isEmpty
+            ? recognized
+            : '${_input.text.trim()} $recognized';
+        _input.selection = TextSelection.collapsed(offset: _input.text.length);
+        if (controller.data.settings.voiceAutoSend) {
+          await _send();
+        }
+      },
+      onError: (error) {
+        if (!mounted) return;
+        setState(() {
+          _listening = false;
+          _voicePartial = '';
+        });
+        showToast(context, error, error: true);
+      },
+    );
+    if (!mounted) return;
+    if (started) {
+      setState(() {
+        _listening = true;
+        _voicePartial = '';
+      });
+    } else {
+      setState(() => _listening = false);
+    }
+  }
+
+  Future<void> _toggleRecording() async {
+    if (_recording) {
+      final path = await _voice.stopRecording();
+      if (!mounted) return;
+      setState(() => _recording = false);
+      if (path == null) return;
+      try {
+        final bytes = await File(path).readAsBytes();
+        final attachment = _picker.fromRecordedAudio(
+          bytes: bytes,
+          mime: 'audio/wav',
+          name: '录音.wav',
+        );
+        if (!mounted) return;
+        setState(() => _pending.add(attachment));
+      } catch (e) {
+        if (mounted) showToast(context, '$e', error: true);
+      }
+      return;
+    }
+    await _voice.stopSpeaking();
+    if (!mounted) return;
+    if (!await _voice.hasMicrophone()) {
+      if (mounted) showToast(context, '没有麦克风权限，请在系统设置中允许', error: true);
+      return;
+    }
+    try {
+      await _voice.startRecording();
+      if (mounted) setState(() => _recording = true);
+    } catch (e) {
+      if (mounted) showToast(context, '录音失败：$e', error: true);
+    }
   }
 
   void _scrollToBottom({bool animated = true}) {
@@ -52,7 +252,7 @@ class _ChatPageState extends State<ChatPage> {
     final conv = widget.conversation;
     if (conv == null) return;
     final text = _input.text.trim();
-    if (text.isEmpty) return;
+    if (text.isEmpty && _pending.isEmpty) return;
     final controller = context.read<ChatController>();
     if (controller.generating) {
       showToast(context, '正在生成回复，请先停止', error: true);
@@ -63,13 +263,17 @@ class _ChatPageState extends State<ChatPage> {
       showToast(context, '请先在设置中添加模型服务商', error: true);
       return;
     }
+    final attachments = [..._pending];
+    await _voice.stopSpeaking();
     _input.clear();
-    setState(() {});
+    setState(() {
+      _pending.clear();
+    });
     Future<void>.delayed(
       const Duration(milliseconds: 40),
       () => _scrollToBottom(),
     );
-    await controller.sendMessage(conv, text);
+    await controller.sendMessage(conv, text, attachments: attachments);
     showGlobalError(context, controller.errorMessage);
     controller.errorMessage = null;
   }
@@ -226,7 +430,8 @@ class _ChatPageState extends State<ChatPage> {
               conv.tempRequirementEnabled ||
               !conv.useMemory ||
               !conv.useFiles ||
-              !conv.useWeb)
+              !conv.useWeb ||
+              conv.contextSummary.trim().isNotEmpty)
             _ChatConfigStrip(conversation: conv),
           Expanded(
             child: path.isEmpty
@@ -276,6 +481,14 @@ class _ChatPageState extends State<ChatPage> {
             generating: generating,
             onSend: _send,
             onStop: () => controller.stopGeneration(),
+            onAttach: _showAttachMenu,
+            onVoice: _toggleListening,
+            onRecord: _toggleRecording,
+            listening: _listening,
+            recording: _recording,
+            pending: _pending,
+            onRemove: (a) => setState(() => _pending.remove(a)),
+            voicePartial: _voicePartial,
           ),
         ],
       ),
@@ -505,6 +718,65 @@ class _ChatConfigStrip extends StatelessWidget {
           if (!conversation.useMemory) const Pill('记忆关闭', icon: Icons.memory_rounded),
           if (!conversation.useFiles) const Pill('文件工具关闭', icon: Icons.folder_off_outlined),
           if (!conversation.useWeb) const Pill('联网关闭', icon: Icons.public_off_outlined),
+          if (conversation.contextSummary.trim().isNotEmpty)
+            const Pill('上下文已压缩', icon: Icons.compress_rounded),
+        ],
+      ),
+    );
+  }
+}
+
+class _AttachmentTile extends StatelessWidget {
+  const _AttachmentTile({required this.attachment});
+  final MessageAttachment attachment;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    if (attachment.isImage && attachment.dataBase64.isNotEmpty) {
+      final bytes = base64Decode(attachment.dataBase64);
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(8),
+        child: Image.memory(
+          bytes,
+          width: 180,
+          height: 180,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => _fileTile(theme),
+        ),
+      );
+    }
+    return _fileTile(theme);
+  }
+
+  Widget _fileTile(ThemeData theme) {
+    final icon = attachment.isImage
+        ? Icons.image_outlined
+        : attachment.isAudio
+        ? Icons.audiotrack_rounded
+        : attachment.isVideo
+        ? Icons.videocam_outlined
+        : Icons.insert_drive_file_outlined;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surface.withValues(alpha: 0.6),
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 18),
+          const SizedBox(width: 6),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 160),
+            child: Text(
+              '${attachment.name.isEmpty ? attachment.kind : attachment.name}'
+              '${attachment.size > 0 ? ' · ${(attachment.size / 1024).toStringAsFixed(0)}KB' : ''}',
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall,
+            ),
+          ),
         ],
       ),
     );
@@ -560,12 +832,33 @@ class _MessageBubble extends StatelessWidget {
                       bottomRight: Radius.circular(16),
                     ),
                   ),
-                  child: SelectableText(
-                    message.content,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: theme.colorScheme.onPrimaryContainer,
-                      height: 1.5,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (message.attachments.isNotEmpty)
+                        Padding(
+                          padding: EdgeInsets.only(
+                            bottom: message.content.trim().isEmpty ? 0 : 6,
+                          ),
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final a in message.attachments)
+                                _AttachmentTile(attachment: a),
+                            ],
+                          ),
+                        ),
+                      if (message.content.trim().isNotEmpty)
+                        SelectableText(
+                          message.content,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: theme.colorScheme.onPrimaryContainer,
+                            height: 1.5,
+                          ),
+                        ),
+                    ],
                   ),
                 )
               else
@@ -608,6 +901,12 @@ class _MessageBubble extends StatelessWidget {
                         message.content.isEmpty ? message.reasoning : message.content,
                       ),
                     ),
+                  if (!isUser && message.content.trim().isNotEmpty)
+                    _ActionIcon(
+                      icon: Icons.volume_up_rounded,
+                      tooltip: '朗读',
+                      onTap: () => sharedVoice.speak(message.content),
+                    ),
                   if (!isUser && !generating)
                     _ActionIcon(
                       icon: Icons.refresh_rounded,
@@ -622,6 +921,12 @@ class _MessageBubble extends StatelessWidget {
                       icon: Icons.edit_outlined,
                       tooltip: '编辑并生成新分支',
                       onTap: () => _editMessage(context, controller),
+                    ),
+                  if (message.attachments.isNotEmpty)
+                    _ActionIcon(
+                      icon: Icons.info_outline_rounded,
+                      tooltip: '附件将被直接发送给模型，无法从当前消息中移除单个附件',
+                      onTap: () {},
                     ),
                   if (!generating)
                     _ActionIcon(
@@ -656,7 +961,12 @@ class _MessageBubble extends StatelessWidget {
       requiredField: true,
     );
     if (text == null) return;
-    await controller.editUserMessage(conversation, message, text);
+    await controller.editUserMessage(
+      conversation,
+      message,
+      text,
+      attachments: message.attachments,
+    );
     showGlobalError(context, controller.errorMessage);
     controller.errorMessage = null;
   }
@@ -997,6 +1307,14 @@ class _Composer extends StatefulWidget {
     required this.generating,
     required this.onSend,
     required this.onStop,
+    required this.onAttach,
+    required this.onVoice,
+    required this.onRecord,
+    required this.listening,
+    required this.recording,
+    required this.pending,
+    required this.onRemove,
+    required this.voicePartial,
   });
 
   final ChatController controller;
@@ -1006,6 +1324,14 @@ class _Composer extends StatefulWidget {
   final bool generating;
   final Future<void> Function() onSend;
   final VoidCallback onStop;
+  final VoidCallback onAttach;
+  final VoidCallback onVoice;
+  final VoidCallback onRecord;
+  final bool listening;
+  final bool recording;
+  final List<MessageAttachment> pending;
+  final void Function(MessageAttachment attachment) onRemove;
+  final String voicePartial;
 
   @override
   State<_Composer> createState() => _ComposerState();
@@ -1091,12 +1417,109 @@ class _ComposerState extends State<_Composer> {
                   label: '人设/要求/记忆',
                   onTap: () => showChatSettingsSheet(context, conv),
                 ),
+                if (conv.reasoningEffort.isNotEmpty) ...[
+                  const SizedBox(width: 6),
+                  _ComposerChip(
+                    icon: Icons.psychology_alt_outlined,
+                    label: '思考 ${conv.reasoningEffort}',
+                    onTap: () => showChatSettingsSheet(context, conv),
+                  ),
+                ],
               ],
             ),
+            if (widget.pending.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              SizedBox(
+                height: 58,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    for (final a in widget.pending)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: InputChip(
+                          avatar: Icon(
+                            a.isImage
+                                ? Icons.image_outlined
+                                : a.isAudio
+                                ? Icons.audiotrack_rounded
+                                : Icons.videocam_outlined,
+                            size: 16,
+                          ),
+                          label: Text(
+                            '${a.name.isEmpty ? a.kind : a.name}'
+                            '${a.size > 0 ? ' · ${(a.size / 1024).toStringAsFixed(0)}KB' : ''}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onDeleted: () => widget.onRemove(a),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+            if (widget.listening || widget.recording || widget.voicePartial.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 5, bottom: 2),
+                child: Row(
+                  children: [
+                    Icon(
+                      widget.recording ? Icons.fiber_manual_record : Icons.mic,
+                      size: 14,
+                      color: widget.recording
+                          ? theme.colorScheme.error
+                          : theme.colorScheme.primary,
+                    ),
+                    const SizedBox(width: 5),
+                    Expanded(
+                      child: Text(
+                        widget.recording
+                            ? '正在录音，再点一次结束并作为音频附件'
+                            : widget.voicePartial.isEmpty
+                            ? '正在听…'
+                            : widget.voicePartial,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
             const SizedBox(height: 6),
             Row(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
+                IconButton(
+                  tooltip: '添加图片 / 音频 / 视频',
+                  icon: const Icon(Icons.attach_file_rounded),
+                  onPressed: widget.generating ? null : widget.onAttach,
+                ),
+                IconButton(
+                  tooltip: widget.listening ? '停止听写' : '语音输入（语音识别）',
+                  icon: Icon(
+                    widget.listening ? Icons.mic : Icons.mic_none_rounded,
+                    color: widget.listening ? theme.colorScheme.error : null,
+                  ),
+                  onPressed: widget.generating || widget.recording
+                      ? null
+                      : widget.onVoice,
+                ),
+                IconButton(
+                  tooltip: widget.recording ? '停止录音' : '录音（作为音频附件）',
+                  icon: Icon(
+                    widget.recording
+                        ? Icons.stop_circle_outlined
+                        : Icons.radio_button_checked_rounded,
+                    color: widget.recording ? theme.colorScheme.error : null,
+                  ),
+                  onPressed: widget.generating || widget.listening
+                      ? null
+                      : widget.onRecord,
+                ),
+                const SizedBox(width: 2),
                 Expanded(
                   child: TextField(
                     controller: widget.input,
@@ -1107,7 +1530,11 @@ class _ComposerState extends State<_Composer> {
                     textInputAction: TextInputAction.newline,
                     keyboardType: TextInputType.multiline,
                     decoration: InputDecoration(
-                      hintText: widget.generating ? '正在生成…' : '发送消息…',
+                      hintText: widget.generating
+                          ? '正在生成…'
+                          : widget.listening
+                          ? '正在听写…'
+                          : '发送消息…',
                       contentPadding: const EdgeInsets.symmetric(
                         horizontal: 14,
                         vertical: 11,
@@ -1138,7 +1565,9 @@ class _ComposerState extends State<_Composer> {
                         padding: EdgeInsets.zero,
                         shape: const CircleBorder(),
                       ),
-                      onPressed: _hasText ? () => widget.onSend() : null,
+                      onPressed: _hasText || widget.pending.isNotEmpty
+                          ? () => widget.onSend()
+                          : null,
                       child: const Icon(Icons.arrow_upward_rounded, size: 22),
                     ),
                   ),

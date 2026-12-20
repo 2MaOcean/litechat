@@ -22,6 +22,8 @@ class SecretStore {
   static const String oneDriveTokensKey = 'onedrive_tokens';
   static const String lastSyncKey = 'last_sync_ms';
   static const String anySearchKey = 'anysearch_api_key';
+  static const String openAiOAuthKey = 'openai_oauth_tokens';
+  static const String claudeOAuthKey = 'claude_oauth_tokens';
 
   File get _fallbackFile => File(p.join(dir.path, 'secrets.json'));
 

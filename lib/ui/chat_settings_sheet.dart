@@ -241,6 +241,130 @@ class _ChatSettingsSheetState extends State<ChatSettingsSheet> {
                       if (context.mounted) setState(() {});
                     },
                   ),
+                  const SizedBox(height: 14),
+                  _label('思考深度与生成参数（仅本对话）'),
+                  _row(
+                    title: '思考深度',
+                    subtitle: switch (conv.reasoningEffort) {
+                      '' => '默认（由模型决定）',
+                      'off' => '关闭思考',
+                      'minimal' => '最低',
+                      'low' => '低',
+                      'medium' => '中',
+                      'high' => '高',
+                      _ => conv.reasoningEffort,
+                    },
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () async {
+                      final value = await _pickEffort(conv.reasoningEffort);
+                      if (value == null) return;
+                      await controller.updateConversationSettings(
+                        conv,
+                        reasoningEffort: value,
+                      );
+                      if (context.mounted) setState(() {});
+                    },
+                  ),
+                  Text(
+                    'OpenAI 兼容接口会发送 reasoning_effort；Claude 原生接口会开启扩展思考并调整 max_tokens。部分模型不支持这些参数。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  _row(
+                    title: '温度（temperature）',
+                    subtitle: conv.temperature == null
+                        ? '默认'
+                        : conv.temperature!.toString(),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => _editNumber(
+                      title: 'temperature',
+                      description: '0–2 之间，数值越高越随机；留空使用模型默认。',
+                      current: conv.temperature,
+                      isInteger: false,
+                      onSave: (v) => controller.updateConversationSettings(
+                        conv,
+                        temperature: v,
+                        clearTemperature: v == null,
+                      ),
+                    ),
+                  ),
+                  _row(
+                    title: 'top_p',
+                    subtitle: conv.topP == null ? '默认' : conv.topP!.toString(),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => _editNumber(
+                      title: 'top_p',
+                      description: '0–1 之间；通常与 temperature 只调一个。',
+                      current: conv.topP,
+                      isInteger: false,
+                      onSave: (v) => controller.updateConversationSettings(
+                        conv,
+                        topP: v,
+                        clearTopP: v == null,
+                      ),
+                    ),
+                  ),
+                  _row(
+                    title: '最大输出 tokens',
+                    subtitle: conv.maxTokens == null
+                        ? '默认'
+                        : conv.maxTokens.toString(),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () => _editNumber(
+                      title: 'max tokens',
+                      description: '单次回复的最大输出长度；Claude 原生接口默认 8192。',
+                      current: conv.maxTokens?.toDouble(),
+                      isInteger: true,
+                      onSave: (v) => controller.updateConversationSettings(
+                        conv,
+                        maxTokens: v?.round(),
+                        clearMaxTokens: v == null,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  _label('上下文压缩'),
+                  Text(
+                    conv.contextSummary.trim().isEmpty
+                        ? '当前分支较长时，可以把较早的消息压缩成摘要，只保留最近的内容作为上下文，节省 token。'
+                        : '已有摘要：${conv.contextSummary.trim()}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      height: 1.45,
+                    ),
+                    maxLines: conv.contextSummary.trim().isEmpty ? 3 : 5,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    children: [
+                      FilledButton.tonal(
+                        onPressed: () async {
+                          final ok = await controller.compressContext(conv);
+                          if (!context.mounted) return;
+                          if (ok) {
+                            setState(() {});
+                            showToast(context, '已生成压缩摘要');
+                          } else if (controller.errorMessage != null) {
+                            showToast(context, controller.errorMessage!, error: true);
+                            controller.errorMessage = null;
+                          }
+                        },
+                        child: const Text('压缩较早的对话'),
+                      ),
+                      if (conv.contextSummary.trim().isNotEmpty)
+                        TextButton(
+                          onPressed: () async {
+                            await controller.clearContextSummary(conv);
+                            if (context.mounted) setState(() {});
+                          },
+                          child: const Text('清除摘要'),
+                        ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -248,6 +372,67 @@ class _ChatSettingsSheetState extends State<ChatSettingsSheet> {
         ),
       ),
     );
+  }
+
+  Future<String?> _pickEffort(String current) async {
+    return showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final (value, label) in const [
+              ('', '默认（不指定）'),
+              ('off', '关闭思考'),
+              ('minimal', '最低'),
+              ('low', '低'),
+              ('medium', '中'),
+              ('high', '高'),
+            ])
+              ListTile(
+                dense: true,
+                title: Text(label),
+                trailing: current == value ? const Icon(Icons.check_rounded) : null,
+                onTap: () => Navigator.pop(ctx, value),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _editNumber({
+    required String title,
+    required String description,
+    required double? current,
+    required bool isInteger,
+    required Future<void> Function(double?) onSave,
+  }) async {
+    final text = await textInputDialog(
+      context,
+      title: title,
+      description: description,
+      initial: current == null
+          ? ''
+          : isInteger
+          ? current.toStringAsFixed(0)
+          : current.toString(),
+      hint: '留空使用模型默认',
+      confirmText: '保存',
+    );
+    if (text == null) return;
+    final value = text.trim();
+    if (value.isEmpty) {
+      await onSave(null);
+    } else {
+      final parsed = double.tryParse(value);
+      if (parsed == null) {
+        if (mounted) showToast(context, '请输入数字', error: true);
+        return;
+      }
+      await onSave(parsed);
+    }
+    if (mounted) setState(() {});
   }
 
   Widget _label(String text) => Padding(

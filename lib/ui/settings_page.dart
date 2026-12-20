@@ -105,6 +105,84 @@ class SettingsPage extends StatelessWidget {
             ),
           ),
           const SectionTitle(
+            '上下文与语音',
+            subtitle: '自动压缩较早的上下文、语音识别与朗读',
+          ),
+          SettingCard(
+            child: Column(
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('自动压缩上下文'),
+                  subtitle: Text(
+                    '当前分支上下文超过约 ${settings.contextAutoCompressChars} 字符时，'
+                    '生成回复前自动把较早的消息压缩成摘要',
+                  ),
+                  value: settings.contextAutoCompress,
+                  onChanged: (v) async {
+                    controller.data.settings.contextAutoCompress = v;
+                    await controller.saveSettings();
+                  },
+                ),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('自动压缩阈值（字符）'),
+                  subtitle: Text('${settings.contextAutoCompressChars} 字符'),
+                  onTap: () async {
+                    final text = await textInputDialog(
+                      context,
+                      title: '自动压缩阈值',
+                      description: '当当前分支消息内容总长度超过这个值（字符）时自动压缩。',
+                      initial: '${settings.contextAutoCompressChars}',
+                      confirmText: '保存',
+                    );
+                    if (text == null) return;
+                    final value = int.tryParse(text.trim());
+                    if (value == null || value < 2000) {
+                      if (context.mounted) {
+                        showToast(context, '请输入不小于 2000 的整数', error: true);
+                      }
+                      return;
+                    }
+                    controller.data.settings.contextAutoCompressChars = value;
+                    await controller.saveSettings();
+                  },
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('自动朗读回复'),
+                  subtitle: const Text('生成完成后自动读出助手回复（使用系统语音合成）'),
+                  value: settings.voiceAutoSpeak,
+                  onChanged: (v) async {
+                    controller.data.settings.voiceAutoSpeak = v;
+                    await controller.saveSettings();
+                  },
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('语音识别后自动发送'),
+                  subtitle: const Text('听写结束后自动发送识别出的文字；关闭后只填入输入框'),
+                  value: settings.voiceAutoSend,
+                  onChanged: (v) async {
+                    controller.data.settings.voiceAutoSend = v;
+                    await controller.saveSettings();
+                  },
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10, top: 2),
+                  child: Text(
+                    '语音使用系统的语音识别与语音合成服务，具体支持情况取决于设备和是否需要联网。'
+                    '录音会作为音频附件发送，需要模型支持音频输入。',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                      height: 1.45,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SectionTitle(
             '联网搜索',
             subtitle: 'AI 工具的网页搜索与读取（AnySearch）',
           ),

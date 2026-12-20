@@ -27,6 +27,8 @@ class Provider {
     this.model = '',
     List<String>? models,
     this.toolsEnabled = true,
+    this.format = 'openai',
+    this.authMode = 'apiKey',
     int? updatedAt,
   }) : models = models ?? <String>[],
        updatedAt = updatedAt ?? nowMs();
@@ -42,6 +44,12 @@ class Provider {
 
   /// 是否向模型发送工具（记忆 / 工作区文件）。部分兼容服务不支持 function calling，可关闭。
   bool toolsEnabled;
+
+  /// 接口格式：openai（OpenAI 兼容 Chat Completions）或 anthropic（Claude 原生 Messages API）。
+  String format;
+
+  /// 鉴权方式：apiKey（普通 API Key）/ openai-oauth（ChatGPT 订阅）/ claude-oauth（Claude 订阅）。
+  String authMode;
   int updatedAt;
 
   factory Provider.fromJson(Map<String, dynamic> j) => Provider(
@@ -52,6 +60,8 @@ class Provider {
     model: _str(j['model']),
     models: _strList(j['models']),
     toolsEnabled: _bool(j['toolsEnabled'], true),
+    format: _str(j['format'], 'openai'),
+    authMode: _str(j['authMode'], 'apiKey'),
     updatedAt: _int(j['updatedAt'], nowMs()),
   );
 
@@ -63,6 +73,8 @@ class Provider {
     'model': model,
     'models': models,
     'toolsEnabled': toolsEnabled,
+    'format': format,
+    'authMode': authMode,
     'updatedAt': updatedAt,
   };
 
@@ -89,6 +101,10 @@ class AppSettings {
     this.webDavUrl = '',
     this.webDavUser = '',
     this.webDavFileName = 'litechat-sync.lcpk',
+    this.contextAutoCompress = false,
+    this.contextAutoCompressChars = 32000,
+    this.voiceAutoSpeak = false,
+    this.voiceAutoSend = true,
   }) : updatedAt = updatedAt ?? nowMs(),
        providers = providers ?? <Provider>[];
 
@@ -112,6 +128,14 @@ class AppSettings {
   String webDavUrl;
   String webDavUser;
   String webDavFileName;
+
+  /// 当当前分支的上下文字符数超过阈值时，生成回复前自动压缩早期消息。
+  bool contextAutoCompress;
+  int contextAutoCompressChars;
+
+  /// 语音：自动朗读助手回复；语音识别结束后自动发送。
+  bool voiceAutoSpeak;
+  bool voiceAutoSend;
 
   factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
     schema: _int(j['schema'], 1),
@@ -139,6 +163,10 @@ class AppSettings {
     webDavUrl: _str(j['webDavUrl']),
     webDavUser: _str(j['webDavUser']),
     webDavFileName: _str(j['webDavFileName'], 'litechat-sync.lcpk'),
+    contextAutoCompress: _bool(j['contextAutoCompress']),
+    contextAutoCompressChars: _int(j['contextAutoCompressChars'], 32000),
+    voiceAutoSpeak: _bool(j['voiceAutoSpeak']),
+    voiceAutoSend: _bool(j['voiceAutoSend'], true),
   );
 
   Map<String, dynamic> toJson() => {
@@ -158,6 +186,10 @@ class AppSettings {
     'webDavUrl': webDavUrl,
     'webDavUser': webDavUser,
     'webDavFileName': webDavFileName,
+    'contextAutoCompress': contextAutoCompress,
+    'contextAutoCompressChars': contextAutoCompressChars,
+    'voiceAutoSpeak': voiceAutoSpeak,
+    'voiceAutoSend': voiceAutoSend,
   };
 
   AppSettings clone() => AppSettings.fromJson(toJson());
@@ -409,6 +441,55 @@ class ToolCallInfo {
   ToolCallInfo clone() => ToolCallInfo.fromJson(toJson());
 }
 
+/// 消息附件（图片 / 音频 / 视频 / 文件），数据以 base64 内联保存，
+/// 随对话 JSON 一起同步（因此有大小限制）。
+class MessageAttachment {
+  MessageAttachment({
+    required this.id,
+    required this.kind,
+    required this.mime,
+    this.name = '',
+    this.dataBase64 = '',
+    this.size = 0,
+    this.durationSeconds = 0,
+  });
+
+  String id;
+  String kind; // image / audio / video / file
+  String mime;
+  String name;
+  String dataBase64;
+  int size;
+  int durationSeconds;
+
+  bool get isImage => kind == 'image';
+  bool get isAudio => kind == 'audio';
+  bool get isVideo => kind == 'video';
+
+  factory MessageAttachment.fromJson(Map<String, dynamic> j) =>
+      MessageAttachment(
+        id: _str(j['id'], newId()),
+        kind: _str(j['kind'], 'image'),
+        mime: _str(j['mime'], 'application/octet-stream'),
+        name: _str(j['name']),
+        dataBase64: _str(j['dataBase64']),
+        size: _int(j['size'], 0),
+        durationSeconds: _int(j['durationSeconds'], 0),
+      );
+
+  Map<String, dynamic> toJson() => {
+    'id': id,
+    'kind': kind,
+    'mime': mime,
+    'name': name,
+    'dataBase64': dataBase64,
+    'size': size,
+    'durationSeconds': durationSeconds,
+  };
+
+  MessageAttachment clone() => MessageAttachment.fromJson(toJson());
+}
+
 class ChatMessage {
   ChatMessage({
     required this.id,
@@ -416,9 +497,10 @@ class ChatMessage {
     required this.role,
     this.content = '',
     this.reasoning = '',
+    this.thinkingSignature = '',
     this.toolCallId,
     List<ToolCallInfo>? toolCalls,
-    List<String>? attachments,
+    List<MessageAttachment>? attachments,
     this.error,
     this.providerId,
     this.model,
@@ -426,7 +508,7 @@ class ChatMessage {
     int? createdAt,
     int? updatedAt,
   }) : toolCalls = toolCalls ?? <ToolCallInfo>[],
-       attachments = attachments ?? <String>[],
+       attachments = attachments ?? <MessageAttachment>[],
        usage = usage,
        createdAt = createdAt ?? nowMs(),
        updatedAt = updatedAt ?? createdAt ?? nowMs();
@@ -436,9 +518,12 @@ class ChatMessage {
   String role; // user / assistant / tool
   String content;
   String reasoning;
+
+  /// Claude 扩展思考块的签名（工具调用循环需要原样回传）。
+  String thinkingSignature;
   String? toolCallId;
   List<ToolCallInfo> toolCalls;
-  List<String> attachments;
+  List<MessageAttachment> attachments;
   String? error;
   String? providerId;
   String? model;
@@ -456,6 +541,7 @@ class ChatMessage {
     role: _str(j['role'], 'user'),
     content: _str(j['content']),
     reasoning: _str(j['reasoning']),
+    thinkingSignature: _str(j['thinkingSignature']),
     toolCallId: j['toolCallId'] is String ? j['toolCallId'] as String : null,
     toolCalls: (j['toolCalls'] is List)
         ? (j['toolCalls'] as List)
@@ -463,7 +549,12 @@ class ChatMessage {
               .map((e) => ToolCallInfo.fromJson(_map(e)))
               .toList()
         : <ToolCallInfo>[],
-    attachments: _strList(j['attachments']),
+    attachments: (j['attachments'] is List)
+        ? (j['attachments'] as List)
+              .whereType<Map>()
+              .map((e) => MessageAttachment.fromJson(_map(e)))
+              .toList()
+        : <MessageAttachment>[],
     error: j['error'] is String ? j['error'] as String : null,
     providerId: j['providerId'] is String ? j['providerId'] as String : null,
     model: j['model'] is String ? j['model'] as String : null,
@@ -478,9 +569,10 @@ class ChatMessage {
     'role': role,
     'content': content,
     'reasoning': reasoning,
+    'thinkingSignature': thinkingSignature,
     'toolCallId': toolCallId,
     'toolCalls': toolCalls.map((e) => e.toJson()).toList(),
-    'attachments': attachments,
+    'attachments': attachments.map((e) => e.toJson()).toList(),
     'error': error,
     'providerId': providerId,
     'model': model,
@@ -511,6 +603,12 @@ class Conversation {
     this.tempPersonaId,
     this.tempRequirementEnabled = false,
     this.tempRequirement = '',
+    this.reasoningEffort = '',
+    this.temperature,
+    this.topP,
+    this.maxTokens,
+    this.contextSummary = '',
+    this.contextSummaryThrough,
   }) : messages = messages ?? <ChatMessage>[],
        createdAt = createdAt ?? nowMs(),
        updatedAt = updatedAt ?? nowMs();
@@ -539,6 +637,18 @@ class Conversation {
   bool tempRequirementEnabled;
   String tempRequirement;
 
+  /// 思考深度：''（不指定，由模型默认）/ off / minimal / low / medium / high。
+  String reasoningEffort;
+
+  /// 生成参数（null 表示使用模型默认值）。
+  double? temperature;
+  double? topP;
+  int? maxTokens;
+
+  /// 上下文压缩摘要与摘要覆盖到的最后一条消息 id。
+  String contextSummary;
+  String? contextSummaryThrough;
+
   factory Conversation.fromJson(Map<String, dynamic> j) => Conversation(
     id: _str(j['id'], newId()),
     title: _str(j['title'], '新对话'),
@@ -565,6 +675,14 @@ class Conversation {
         : null,
     tempRequirementEnabled: _bool(j['tempRequirementEnabled']),
     tempRequirement: _str(j['tempRequirement']),
+    reasoningEffort: _str(j['reasoningEffort']),
+    temperature: j['temperature'] is num ? (j['temperature'] as num).toDouble() : null,
+    topP: j['topP'] is num ? (j['topP'] as num).toDouble() : null,
+    maxTokens: j['maxTokens'] is num ? (j['maxTokens'] as num).toInt() : null,
+    contextSummary: _str(j['contextSummary']),
+    contextSummaryThrough: j['contextSummaryThrough'] is String
+        ? j['contextSummaryThrough'] as String
+        : null,
   );
 
   Map<String, dynamic> toJson() => {
@@ -584,6 +702,12 @@ class Conversation {
     'tempPersonaId': tempPersonaId,
     'tempRequirementEnabled': tempRequirementEnabled,
     'tempRequirement': tempRequirement,
+    'reasoningEffort': reasoningEffort,
+    'temperature': temperature,
+    'topP': topP,
+    'maxTokens': maxTokens,
+    'contextSummary': contextSummary,
+    'contextSummaryThrough': contextSummaryThrough,
   };
 
   Conversation clone() => Conversation.fromJson(toJson());

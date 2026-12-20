@@ -30,6 +30,7 @@ class ToolCallDelta {
 class StreamResult {
   String content = '';
   String reasoning = '';
+  String thinkingSignature = '';
   String? finishReason;
   Map<String, dynamic>? usage;
   final List<ToolCallInfo> toolCalls = [];
@@ -125,6 +126,10 @@ class ChatApiClient {
     void Function(StreamDelta delta)? onDelta,
     void Function(ToolCallDelta delta)? onToolCall,
     Future<void>? cancelSignal,
+    double? temperature,
+    double? topP,
+    int? maxTokens,
+    String? reasoningEffort,
   }) async {
     final url = normalizeBaseUrl(provider.baseUrl);
     if (url.isEmpty) {
@@ -139,6 +144,11 @@ class ChatApiClient {
       'stream': true,
       if (tools != null && tools.isNotEmpty) 'tools': tools,
       if (tools != null && tools.isNotEmpty) 'tool_choice': 'auto',
+      if (temperature != null) 'temperature': temperature,
+      if (topP != null) 'top_p': topP,
+      if (maxTokens != null) 'max_tokens': maxTokens,
+      if (reasoningEffort != null && reasoningEffort.isNotEmpty)
+        'reasoning_effort': reasoningEffort,
     };
     final requestClient = _client;
     StreamSubscription<List<int>>? sub;
