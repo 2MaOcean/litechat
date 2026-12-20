@@ -60,6 +60,13 @@ android {
             }
         }
     }
+
+    // AGP 的 lint 在分析 webview_flutter_android 生成的 Kotlin 时存在已知崩溃
+    // （NoSuchMethodError: JavaDocParser.parseDataItem），release 构建跳过 lint 检查。
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
 }
 
 kotlin {
