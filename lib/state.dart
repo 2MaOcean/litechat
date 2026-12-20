@@ -1045,11 +1045,15 @@ class ChatController extends ChangeNotifier {
   }
 
   /// 在 1455 端口等待 OpenAI 登录回调，返回授权码。
-  Future<String> openAiCallbackReceiver(String expectedState) async {
+  Future<String> openAiCallbackReceiver(
+    String expectedState, {
+    Future<void>? cancel,
+  }) async {
     final result = await receiveOAuthCallback(
       path: '/auth/callback',
       port: OpenAISubscriptionAuth.callbackPort,
       expectedState: expectedState,
+      cancel: cancel,
     );
     return result.code;
   }

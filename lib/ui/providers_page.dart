@@ -5,6 +5,7 @@ import 'package:provider/provider.dart' hide Provider;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models.dart';
+import '../subscription_auth.dart';
 import '../state.dart';
 import 'common.dart';
 
@@ -172,7 +173,7 @@ class ProvidersPage extends StatelessWidget {
       builder: (_) => const Center(child: CircularProgressIndicator()),
     );
     try {
-      final models = await controller.api.listModels(p);
+      final models = await controller.fetchModels(p);
       if (!context.mounted) return;
       Navigator.of(context).pop();
       showModalBottomSheet<void>(
@@ -286,6 +287,7 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
   late String _authMode;
   String? _signedInLabel;
   bool _loginBusy = false;
+  Completer<void>? _loginCancel;
 
   @override
   void initState() {
@@ -310,6 +312,9 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
 
   @override
   void dispose() {
+    if (_loginCancel != null && !_loginCancel!.isCompleted) {
+      _loginCancel!.complete();
+    }
     _name.dispose();
     _baseUrl.dispose();
     _apiKey.dispose();
@@ -398,7 +403,11 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
     try {
       if (isOpenAi) {
         final login = controller.startOpenAiLogin();
-        final callback = controller.openAiCallbackReceiver(login.state);
+        _loginCancel = Completer<void>();
+        final callback = controller.openAiCallbackReceiver(
+          login.state,
+          cancel: _loginCancel!.future,
+        );
         await launchUrl(
           Uri.parse(login.authorizeUrl),
           mode: LaunchMode.externalApplication,
@@ -410,6 +419,14 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
         );
       } else {
         final login = controller.startClaudeLogin();
+        final opened = await launchUrl(
+          Uri.parse(login.authorizeUrl),
+          mode: LaunchMode.externalApplication,
+        );
+        if (!opened) {
+          throw OAuthException('无法打开浏览器，请手动访问登录地址');
+        }
+        if (!mounted) return;
         final pasted = await textInputDialog(
           context,
           title: '粘贴 Claude 授权码',
@@ -437,8 +454,17 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
     } catch (e) {
       if (mounted) showToast(context, '$e', error: true);
     } finally {
+      _loginCancel = null;
       if (mounted) setState(() => _loginBusy = false);
     }
+  }
+
+  /// 登录进行中时显示取消按钮。
+  void _cancelLogin() {
+    if (_loginCancel != null && !_loginCancel!.isCompleted) {
+      _loginCancel!.complete();
+    }
+    if (mounted) setState(() => _loginBusy = false);
   }
 
   Future<void> _signOutSubscription() async {
@@ -599,6 +625,11 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
                           icon: const Icon(Icons.login_rounded, size: 18),
                           label: Text(_signedInLabel == null ? '登录订阅账号' : '重新登录'),
                         ),
+                        if (_loginBusy && _authMode == 'openai-oauth')
+                          TextButton(
+                            onPressed: _cancelLogin,
+                            child: const Text('取消登录'),
+                          ),
                         if (_signedInLabel != null)
                           TextButton(
                             onPressed: _loginBusy ? null : _signOutSubscription,
