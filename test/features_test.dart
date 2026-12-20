@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:litechat/api_client.dart';
 import 'package:litechat/models.dart';
 import 'package:litechat/prompt.dart';
 import 'package:litechat/subscription_auth.dart';
@@ -336,6 +337,44 @@ void main() {
       expect(userParts[1], {'type': 'input_image', 'image_url': 'data:image/png;base64,QUJD'});
       expect(input[2]['type'], 'function_call');
       expect(input[3]['type'], 'function_call_output');
+    });
+  });
+
+  group('OpenAI compatibility', () {
+    test('streamChat forwards generation parameters and reasoning_effort', () async {
+      late Map<String, dynamic> body;
+      final client = ChatApiClient(
+        client: MockClient((request) async {
+          body = jsonDecode(request.body) as Map<String, dynamic>;
+          return http.Response(
+            'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+            200,
+            headers: {'content-type': 'text/event-stream'},
+          );
+        }),
+      );
+      final provider = Provider(
+        id: 'p',
+        name: 'OpenAI',
+        baseUrl: 'https://api.openai.com',
+        apiKey: 'k',
+      );
+      final result = await client.streamChat(
+        provider: provider,
+        model: 'gpt-4o',
+        messages: [
+          {'role': 'user', 'content': 'hi'},
+        ],
+        temperature: 0.5,
+        topP: 0.8,
+        maxTokens: 512,
+        reasoningEffort: 'high',
+      );
+      expect(body['temperature'], 0.5);
+      expect(body['top_p'], 0.8);
+      expect(body['max_tokens'], 512);
+      expect(body['reasoning_effort'], 'high');
+      expect(result.content, 'ok');
     });
   });
 

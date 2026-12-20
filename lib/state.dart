@@ -437,6 +437,11 @@ class ChatController extends ChangeNotifier {
         accessToken: auth.token,
       );
     }
+    // OpenAI 兼容接口的 reasoning_effort 只识别这些值；关闭思考时不发送该字段。
+    final openAiEffort = switch (reasoningEffort) {
+      'minimal' || 'low' || 'medium' || 'high' => reasoningEffort,
+      _ => null,
+    };
     return api.streamChat(
       provider: provider,
       model: model,
@@ -447,7 +452,7 @@ class ChatController extends ChangeNotifier {
       temperature: temperature,
       topP: topP,
       maxTokens: maxTokens,
-      reasoningEffort: reasoningEffort,
+      reasoningEffort: openAiEffort,
     );
   }
 
