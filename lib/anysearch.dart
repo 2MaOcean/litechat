@@ -162,6 +162,8 @@ class AnySearchClient {
     if (query.trim().isEmpty) {
       throw AnySearchException('搜索关键词不能为空');
     }
+    // 注意：AnySearch 的 /v1/search 没有 include_content 参数，
+    // 正文由服务端在可用时随结果返回；这里只发送服务端支持的字段。
     final body = <String, dynamic>{
       'query': query.trim(),
       'max_results': maxResults.clamp(1, 10),

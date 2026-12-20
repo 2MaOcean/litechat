@@ -1223,16 +1223,35 @@ class ToolRegistry {
       return ToolOutcome('AI 搜索没有找到相关网页：$query');
     }
     final sources = response.results;
+    // 搜索可能不返回正文；对正文过短的结果尽量抓取清洗后的网页内容。
+    final contents = <String>[];
+    for (var i = 0; i < sources.length; i++) {
+      var content = sources[i].content;
+      if (content.length < 400 && i < 3) {
+        try {
+          final extracted = await any
+              .extract(url: sources[i].url)
+              .timeout(const Duration(seconds: 20));
+          if (extracted.content.length > content.length) {
+            content = extracted.content;
+          }
+        } catch (_) {
+          // 抓取失败时保留搜索返回的摘要/正文。
+        }
+      }
+      contents.add(content);
+    }
     final sourceBuffer = StringBuffer();
     for (var i = 0; i < sources.length; i++) {
       final r = sources[i];
       sourceBuffer.writeln('[${i + 1}] ${r.title}\nURL: ${r.url}');
       if (r.snippet.isNotEmpty) sourceBuffer.writeln('摘要：${r.snippet}');
-      if (r.content.isNotEmpty) {
-        final content = r.content.length > 4000
-            ? '${r.content.substring(0, 4000)}…'
-            : r.content;
-        sourceBuffer.writeln('正文：$content');
+      final content = contents[i];
+      if (content.isNotEmpty) {
+        final clipped = content.length > 4000
+            ? '${content.substring(0, 4000)}…'
+            : content;
+        sourceBuffer.writeln('正文：$clipped');
       }
       sourceBuffer.writeln();
     }
