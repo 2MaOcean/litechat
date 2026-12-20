@@ -173,6 +173,49 @@ class AnthropicMessagesClient {
     return out;
   }
 
+  /// 获取 Claude 可用模型（GET /v1/models）。
+  Future<List<String>> listModels(Provider provider, {String? accessToken}) async {
+    final oauth = provider.authMode == 'claude-oauth';
+    final token = (oauth ? (accessToken ?? provider.apiKey) : provider.apiKey)
+        .trim();
+    if (token.isEmpty) throw ApiException('请先配置 Claude 登录或 API Key');
+    var base = provider.baseUrl.trim();
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
+    if (base.isEmpty) base = 'https://api.anthropic.com';
+    if (base.toLowerCase().endsWith('/v1')) base = base.substring(0, base.length - 3);
+    final uri = Uri.parse('$base/v1/models?limit=100');
+    final res = await _client
+        .get(
+          uri,
+          headers: {
+            'anthropic-version': '2023-06-01',
+            if (oauth) 'Authorization': 'Bearer $token',
+            if (!oauth) 'x-api-key': token,
+            if (oauth) 'anthropic-beta': 'claude-code-20250219,oauth-2025-04-20',
+          },
+        )
+        .timeout(const Duration(seconds: 30));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw ApiException(
+        _errorMessage(res.body, res.statusCode),
+        statusCode: res.statusCode,
+      );
+    }
+    final json = jsonDecode(res.body);
+    final list = <String>[];
+    if (json is Map && json['data'] is List) {
+      for (final item in json['data'] as List) {
+        if (item is Map && item['id'] is String) {
+          list.add(item['id'] as String);
+        }
+      }
+    }
+    list.sort();
+    return list;
+  }
+
   Future<StreamResult> streamChat({
     required Provider provider,
     required String model,

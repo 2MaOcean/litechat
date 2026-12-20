@@ -373,7 +373,7 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
     }
     setState(() => _testing = true);
     try {
-      final models = await controller.api.listModels(provider);
+      final models = await controller.fetchModels(provider);
       if (!mounted) return;
       setState(() {
         _testing = false;
@@ -451,6 +451,7 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
   static const _presets = <String, String>{
     'DeepSeek': 'https://api.deepseek.com',
     'OpenAI': 'https://api.openai.com',
+    'Claude': 'https://api.anthropic.com',
     '硅基流动': 'https://api.siliconflow.cn',
     'OpenRouter': 'https://openrouter.ai/api',
     'Ollama (本地)': 'http://127.0.0.1:11434',
@@ -489,6 +490,13 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
                       setState(() {
                         if (_name.text.trim().isEmpty) _name.text = entry.key;
                         _baseUrl.text = entry.value;
+                        if (entry.key == 'Claude') {
+                          _format = 'anthropic';
+                          _model.text =
+                              'claude-sonnet-4-5';
+                          _modelsText.text =
+                              'claude-sonnet-4-5\nclaude-opus-4-1\nclaude-haiku-4-5';
+                        }
                       });
                     },
                   ),
@@ -510,7 +518,9 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
             decoration: const InputDecoration(
               labelText: 'Base URL',
               hintText: 'https://api.deepseek.com',
-              helperText: '填写服务根地址即可，程序会自动补全 /v1/chat/completions（也支持直接填完整接口地址）',
+              helperText:
+                  '填写服务根地址即可，程序会自动补全 /v1/chat/completions 或 /v1/messages（也支持直接填完整接口地址）。'
+                  'Claude 原生接口填 https://api.anthropic.com；ChatGPT 订阅填 https://chatgpt.com/backend-api/codex',
               helperMaxLines: 3,
             ),
           ),

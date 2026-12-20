@@ -908,6 +908,23 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 获取模型列表：按接口格式选择 OpenAI 兼容或 Claude 原生接口。
+  Future<List<String>> fetchModels(Provider provider) async {
+    final isAnthropic = provider.format == 'anthropic' ||
+        provider.authMode == 'claude-oauth';
+    if (isAnthropic) {
+      String? token;
+      if (provider.authMode == 'claude-oauth') {
+        token = (await subscriptionTokens('claude-oauth')).accessToken;
+      }
+      return anthropic.listModels(provider, accessToken: token);
+    }
+    if (provider.authMode == 'openai-oauth') {
+      throw ApiException('ChatGPT 订阅账号不提供模型列表，请手动填写模型名');
+    }
+    return api.listModels(provider);
+  }
+
   // ---------- 订阅登录（OpenAI / Claude） ----------
 
   Future<OAuthTokens?> _readOAuth(String key) async {
