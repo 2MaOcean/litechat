@@ -90,7 +90,15 @@ class ProvidersPage extends StatelessWidget {
                                     children: [
                                       if (p.model.isNotEmpty)
                                         Pill(p.model, icon: Icons.bolt_rounded),
-                                      if (p.apiKey.isEmpty)
+                                      if (p.authMode == 'openai-oauth')
+                                        const Pill('ChatGPT 订阅', icon: Icons.mic_rounded),
+                                      if (p.authMode == 'claude-oauth')
+                                        const Pill('Claude 订阅', icon: Icons.psychology_outlined),
+                                      if (p.format == 'anthropic' &&
+                                          p.authMode == 'apiKey')
+                                        const Pill('Claude 原生'),
+                                      if (p.apiKey.isEmpty &&
+                                          p.authMode == 'apiKey')
                                         Pill(
                                           '未填 API Key',
                                           color: Theme.of(context).colorScheme.error,
