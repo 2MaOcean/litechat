@@ -237,7 +237,7 @@ class AnthropicMessagesClient {
       body.remove('top_p');
     }
     final beta = oauth
-        ? 'claude-code-20250219,oauth-2025-04-20'
+        ? 'claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14'
         : 'interleaved-thinking-2025-05-14';
     final request = http.Request('POST', Uri.parse(url));
     request.headers.addAll({

@@ -54,10 +54,15 @@ String buildSystemPrompt(AppData data, Conversation conv) {
     );
   }
   if (conv.contextSummary.trim().isNotEmpty) {
-    buffers.add(
-      '【上下文压缩】较早的消息已压缩成摘要（见上方系统内容）。如果需要摘要里没有的细节，'
-      '请向用户确认，不要凭空补全。',
-    );
+    final through = conv.contextSummaryThrough;
+    final applies = through == null ||
+        conv.activePath().any((m) => m.id == through);
+    if (applies) {
+      buffers.add(
+        '【上下文压缩】较早的消息已压缩成摘要（见上方系统内容）。如果需要摘要里没有的细节，'
+        '请向用户确认，不要凭空补全。',
+      );
+    }
   }
   if (conv.reasoningEffort.isNotEmpty) {
     buffers.add(
@@ -76,7 +81,11 @@ List<Map<String, dynamic>> buildApiMessages(
 }) {
   final out = <Map<String, dynamic>>[];
   var system = buildSystemPrompt(data, conv);
-  if (conv.contextSummary.trim().isNotEmpty) {
+  // 摘要只在其覆盖到的消息仍在当前分支上时才有意义（切换分支后不能串用）。
+  final summaryApplies = conv.contextSummary.trim().isNotEmpty &&
+      (conv.contextSummaryThrough == null ||
+          path.any((m) => m.id == conv.contextSummaryThrough));
+  if (summaryApplies) {
     final base = system.trim();
     system = '${base.isEmpty ? '' : '$base\n\n'}'
         '【较早对话的压缩摘要】以下内容是对较早对话的压缩总结，'
@@ -86,8 +95,7 @@ List<Map<String, dynamic>> buildApiMessages(
     out.add({'role': 'system', 'content': system});
   }
   var visiblePath = path;
-  if (conv.contextSummary.trim().isNotEmpty &&
-      conv.contextSummaryThrough != null) {
+  if (summaryApplies && conv.contextSummaryThrough != null) {
     final idx = path.indexWhere((m) => m.id == conv.contextSummaryThrough);
     if (idx >= 0) visiblePath = path.sublist(idx + 1);
   }

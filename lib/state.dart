@@ -421,7 +421,8 @@ class ChatController extends ChangeNotifier {
         accountId: auth.accountId,
       );
     }
-    if (provider.format == 'anthropic') {
+    if (provider.format == 'anthropic' ||
+        provider.authMode == 'claude-oauth') {
       return anthropic.streamChat(
         provider: provider,
         model: model,
