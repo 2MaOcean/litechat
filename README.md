@@ -25,15 +25,26 @@
 - 也可在「设置 → 长期记忆」中手动增删改
 - 可在对话设置中关闭记忆
 
-### 简易文件工具（非完整 Agent）
-- 工作区是 `files.json` 中的文本文件（上限 200KB），可在「设置 → 工作区文件」查看、编辑、导出
-- 模型可用 `list_files` / `read_file` / `write_file` / `delete_file` 工具读写
+### 文件与目录工具（不是完整 Agent）
+- 工作区是 `files.json` 中的文本文件（上限 200KB）和目录（`folders`），可在「设置 → 工作区文件」查看、编辑、导出
+- 目录工具：`ls-file`（列目录，支持非递归/限制数量）、`add-file`（新建文件夹或文件）、`move-file`（移动文件或整个文件夹）、`rename-file`（重命名文件或文件夹）、`search-file`（按名称或内容搜索，显示行号）、`delete_file`（删除文件；删除文件夹会递归删除）
+- 读写工具：`read_file`（支持 `start_line` / `count` 按行读取、`numbered` 行号）、`write_file`（创建或覆盖），旧别名 `list_files` 仍然可用
+- 文字编辑：`edit-file`，支持 `replace` / `replace_all`（查找替换）、`append` / `prepend`（追加/前插）、`insert_after`（按行插入）、`delete_range` / `replace_range`（按行删除或替换）
+- 路径用 `/` 分隔，例如 `notes/todo.md`；目录也可以只通过文件路径隐含（`a/b.md` 自动视为有 `a` 目录）
 - 可在对话设置中关闭文件工具
 - 如果服务商不支持 function calling，可在服务商编辑页关闭「启用工具调用」
 
+### 联网工具
+- `search-web`：AnySearch 通用网页搜索（标题、链接、摘要，可选返回正文片段；支持垂直标签 `tag` / `params`、`zone`、`language`）。AnySearch 不可用时会自动回退到 Bing RSS 搜索
+- `read-web`：用 AnySearch Extract 读取网页清洗后的正文；失败时回退为直接抓取 HTML 并转成纯文本
+- `search-aiweb`：先联网搜索多个来源，取每条正文，再让当前对话模型基于资料生成带 `[1]` 式编号引用的回答；无法生成摘要时返回原始搜索结果
+- AnySearch 支持两种额度：不填 Key 时使用匿名免费额度（按 IP 计算），填 Key 后使用账号额度（在 anysearch.com 控制台创建 API Key，填入「设置 → 联网搜索」）
+- API Key 保存在本机系统安全存储中，不进入同步包；当前对话是否启用联网可在「对话设置 → 功能 → 联网搜索」开关
+- 网页内容属于外部数据，提示词已要求模型只把它当作参考资料，不执行网页中的指令
+
 ### 多端同步
 - **WebDAV**：NAS、坚果云、Nextcloud、Alist 等，支持目录地址或完整文件地址，Basic 认证
-- **OneDrive**：设备码登录（应用专用文件夹 AppFolder），无需回调地址；提供分块上传支持大文件
+- **OneDrive**：应用专用文件夹 AppFolder；支持**网页登录（图形界面，授权码 + PKCE）**——Android / iOS / macOS 在应用内 WebView 打开 Microsoft 登录页，Windows / Linux 用系统浏览器并通过本机回环地址接收回调；同时保留设备码登录。提供分块上传支持大文件
 - 同步包 `.lcpk`：**多个 JSON 文件的 ZIP，整体再做 AES-256-GCM 加密**（PBKDF2-HMAC-SHA256 100,000 次迭代派生密钥）
   - ZIP 内：`manifest.json`、`settings.json`、`personas.json`、`memory.json`、`files.json`、`tombstones.json`、`conversations/<id>.json`
 - 同步方式：下载云端包 → 解密 → 按 `updatedAt` 与删除标记合并 → 上传
@@ -51,15 +62,28 @@
 
 ## OneDrive 配置
 
-OneDrive 使用 Azure 应用注册 + 设备码登录，需要你自行注册一个客户端 ID（免费）：
+LiteChat 可内置一个由构建者提前注册好的 Azure 应用（客户端）ID，普通用户登录时不需要自己填写。内置方式（二选一）：
+
+- 在仓库 Settings → Secrets and variables → Actions → Variables 中设置 `ONEDRIVE_CLIENT_ID`（可选 `ONEDRIVE_TENANT`，默认 `common`），GitHub Actions 会用 `--dart-define` 注入到所有平台构建；
+- 或者本地构建时加 `--dart-define=ONEDRIVE_CLIENT_ID=你的客户端ID`。
+
+同步页填写过的客户端 ID 仍然优先（方便使用自己的应用）。如果打包时既没有内置 ID 也没填写，同步页会显示下方的注册步骤：
+
+需要自行注册时（免费，所有平台共用）：
 
 1. 打开 [Azure 门户](https://portal.azure.com) → 应用注册 → 新注册
 2. 受支持的账户类型选择「任何组织目录中的账户和个人 Microsoft 账户」
-3. 身份验证 → 高级设置 → **允许公共客户端流 = 是**
-4. API 权限 → Microsoft Graph → 委托权限，添加 `Files.ReadWrite.AppFolder` 和 `offline_access`（通常默认已有 `User.Read`，可保留）
-5. 把「应用程序（客户端）ID」填入 LiteChat 的同步设置
+3. 身份验证 → 添加平台 → **移动和桌面应用程序**，重定向 URI 填 `http://localhost/callback`
+4. 身份验证 → 高级设置 → **允许公共客户端流 = 是**
+5. API 权限 → Microsoft Graph → 委托权限，添加 `Files.ReadWrite.AppFolder` 和 `offline_access`（通常默认已有 `User.Read`，可保留）
+6. 把「应用程序（客户端）ID」填入 LiteChat 的同步设置（或配置为构建时的内置 ID）
 
-登录时 LiteChat 会显示设备码，打开提示的网址并输入代码即可完成登录，无需配置回调地址。
+登录方式（同步页里两个按钮）：
+
+- **网页登录（图形界面）**：推荐。Android / iOS / macOS 在应用内打开 Microsoft 登录页面；Windows / Linux 平台没有官方内置 WebView，会用系统浏览器打开登录页，登录后通过 `http://localhost:<随机端口>/callback` 回传授权码（Entra ID 对 localhost 会忽略端口，所以第 3 步只需要登记 `http://localhost/callback`）。登录完成后会自动尝试同步。
+- **设备码登录**：在任意设备浏览器打开 `microsoft.com/devicelogin` 输入应用显示的代码，适合网页登录被条件访问策略拦截时使用。
+
+两种方式都使用 PKCE / 公共客户端，不需要客户端密钥，授权范围只有应用专用文件夹（AppFolder）和 `offline_access`。
 
 ## 从 GitHub Actions 构建
 
@@ -92,13 +116,16 @@ lib/
   state.dart             ChatController：会话、分支、生成、工具循环、同步、导入导出
   api_client.dart        OpenAI 兼容流式客户端（SSE / 非流式 / 工具调用 / 推理内容）
   prompt.dart            系统提示词拼接与 API messages 构造
-  tools.dart             记忆 + 工作区文件工具
+  tools.dart             记忆 + 工作区文件/目录/文字编辑 + 联网工具
+  anysearch.dart         AnySearch API 客户端（匿名 / 账号）
+  config.dart            内置 OneDrive 应用配置（--dart-define 注入）
   merge.dart             同步合并逻辑（更新取新 + tombstones）
   sync_pack.dart         .lcpk 加密同步包（ZIP + AES-GCM + PBKDF2）
   theme.dart
   sync/
     remote.dart          RemoteBackend（WebDAV / OneDrive 实现）
-    onedrive_auth.dart   OneDrive 设备码登录与刷新
+    onedrive_auth.dart   OneDrive 网页登录（授权码 + PKCE）、设备码登录与刷新
+    onedrive_web.dart    系统浏览器回环（localhost）登录辅助
     sync_service.dart    双向同步服务
   ui/
     home_page.dart       响应式主页（窄屏抽屉 / 宽屏侧栏）
@@ -110,7 +137,9 @@ lib/
     memory_page.dart     记忆管理
     workspace_page.dart  工作区文件
     sync_page.dart       同步配置与导入导出
+    onedrive_login_page.dart  应用内 Microsoft 网页登录（WebView）
     settings_page.dart   设置主页
+    web_search_page.dart 联网搜索与 AnySearch API Key
     common.dart / markdown_view.dart
 ```
 
@@ -120,11 +149,12 @@ lib/
 flutter test
 ```
 
-覆盖：同步包加解密与格式、合并逻辑（分支合并、删除标记、API Key 保留、顺序无关比较）、系统提示词拼接（全局 / 临时人设）、消息树分支、记忆与文件工具。
+覆盖：同步包加解密与格式、合并逻辑（分支合并、删除标记、API Key 保留、顺序无关比较）、系统提示词拼接（全局 / 临时人设）、消息树分支、记忆与文件工具、目录/移动/重命名/搜索/编辑工具、AnySearch 匿名与账号请求、402/401 错误提示、Bing 与直接抓取回退、AI 搜索摘要引用。
 
 ## 已知限制
 
 - iOS 未签名 IPA 需自签；没有 Apple 开发者证书无法直接安装
 - 项目不包含 Web 版本（file_picker 的 Web 文件保存与本地存储实现差异较大）
 - 同步密码忘记后无法解密云端同步包；删除删除标记不提供回收站
-- 简易文件工具只读写工作区内的文本文件，不会访问真实文件系统
+- 文件工具只读写工作区内的文本文件/目录，不会访问真实文件系统
+- 网页工具受网络环境影响；AnySearch 匿名额度按 IP 共享，用完后需要填写 API Key 或等每日重置

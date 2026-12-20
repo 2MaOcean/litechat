@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math';
 
+import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 
 import 'remote.dart';
@@ -47,6 +49,24 @@ class OneDriveTokens {
   );
 }
 
+/// 网页登录（授权码 + PKCE）的一次登录会话。
+///
+/// 生成后把 [authorizeUrl] 放进 WebView 或系统浏览器，拦截重定向到
+/// [redirectUri] 的回调，再用 [code] 换取令牌。
+class OneDriveWebLogin {
+  OneDriveWebLogin({
+    required this.authorizeUrl,
+    required this.codeVerifier,
+    required this.redirectUri,
+    required this.state,
+  });
+
+  final String authorizeUrl;
+  final String codeVerifier;
+  final String redirectUri;
+  final String state;
+}
+
 /// OneDrive 设备码登录（用户在浏览器/手机输入 code 并登录，无需回调地址）。
 /// 需要在 Azure 应用注册中允许公共客户端流（设备码流）。
 class OneDriveAuth {
@@ -74,6 +94,123 @@ class OneDriveAuth {
   );
 
   String get scope => 'Files.ReadWrite.AppFolder offline_access';
+
+  /// 网页登录使用的重定向 URI，需要在 Azure 应用（移动和桌面应用程序平台）里登记。
+  /// Entra ID 对 localhost 会忽略端口，因此系统浏览器使用随机端口也能匹配这个地址。
+  static const String defaultWebRedirectUri = 'http://localhost/callback';
+
+  static String _b64(List<int> bytes) =>
+      base64Url.encode(bytes).replaceAll('=', '');
+
+  static List<int> _randomBytes(int length) {
+    final random = Random.secure();
+    return List<int>.generate(length, (_) => random.nextInt(256));
+  }
+
+  /// 生成 PKCE 会话和 Microsoft 登录地址。
+  OneDriveWebLogin startWebLogin({
+    required String clientId,
+    required String tenant,
+    String redirectUri = defaultWebRedirectUri,
+  }) {
+    final id = clientId.trim();
+    if (id.isEmpty) {
+      throw RemoteSyncException('请先填写 Azure 应用（客户端）ID');
+    }
+    final verifier = _b64(_randomBytes(32));
+    final challenge = _b64(sha256.convert(utf8.encode(verifier)).bytes);
+    final state = _b64(_randomBytes(16));
+    final query =
+        'client_id=${Uri.encodeComponent(id)}'
+        '&response_type=code'
+        '&redirect_uri=${Uri.encodeComponent(redirectUri)}'
+        '&response_mode=query'
+        '&scope=${Uri.encodeComponent(scope)}'
+        '&state=${Uri.encodeComponent(state)}'
+        '&code_challenge=${Uri.encodeComponent(challenge)}'
+        '&code_challenge_method=S256'
+        '&prompt=select_account';
+    final url =
+        'https://login.microsoftonline.com/${normalizeTenant(tenant)}'
+        '/oauth2/v2.0/authorize?$query';
+    return OneDriveWebLogin(
+      authorizeUrl: url,
+      codeVerifier: verifier,
+      redirectUri: redirectUri,
+      state: state,
+    );
+  }
+
+  /// 判断一个导航地址是不是登录重定向（localhost / 127.0.0.1 的端口可不同）。
+  static bool isRedirectUri(String url, String redirectUri) {
+    final u = Uri.tryParse(url);
+    if (u == null) return false;
+    final r = Uri.parse(redirectUri);
+    final localHost = (String h) => h == 'localhost' || h == '127.0.0.1';
+    return localHost(r.host) &&
+        localHost(u.host) &&
+        u.scheme == r.scheme &&
+        u.path == r.path;
+  }
+
+  /// 从重定向地址里取出授权码；校验 state 并把 error 转成可读的异常。
+  static String parseAuthorizationCode(
+    String callbackUrl, {
+    required String expectedState,
+  }) {
+    final uri = Uri.tryParse(callbackUrl);
+    if (uri == null) {
+      throw RemoteSyncException('登录回调地址无效');
+    }
+    final error = uri.queryParameters['error'];
+    if (error != null && error.isNotEmpty) {
+      final description = (uri.queryParameters['error_description'] ?? '')
+          .replaceAll('+', ' ')
+          .trim();
+      throw RemoteSyncException(
+        '登录失败：${description.isEmpty ? error : description}',
+      );
+    }
+    if (uri.queryParameters['state'] != expectedState) {
+      throw RemoteSyncException('登录状态校验失败，请重新登录');
+    }
+    final code = uri.queryParameters['code'];
+    if (code == null || code.isEmpty) {
+      throw RemoteSyncException('登录回调缺少授权码');
+    }
+    return code;
+  }
+
+  /// 用授权码 + PKCE verifier 换取访问令牌（公共客户端，无需 client secret）。
+  Future<OneDriveTokens> exchangeCode({
+    required String clientId,
+    required String tenant,
+    required String code,
+    required String codeVerifier,
+    required String redirectUri,
+  }) async {
+    if (clientId.trim().isEmpty) {
+      throw RemoteSyncException('请先填写 Azure 应用（客户端）ID');
+    }
+    final res = await _client.post(
+      _tokenUri(tenant),
+      body: {
+        'grant_type': 'authorization_code',
+        'client_id': clientId.trim(),
+        'code': code,
+        'redirect_uri': redirectUri,
+        'code_verifier': codeVerifier,
+        'scope': scope,
+      },
+    );
+    final json = _decode(res);
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      return _tokensFrom(json);
+    }
+    throw RemoteSyncException(
+      '登录失败：${json['error_description'] ?? json['error'] ?? res.statusCode}',
+    );
+  }
 
   Future<DeviceCodeInfo> startDeviceCode({
     required String clientId,

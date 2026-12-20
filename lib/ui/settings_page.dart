@@ -1,12 +1,14 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../secrets.dart';
 import '../state.dart';
 import 'common.dart';
 import 'memory_page.dart';
 import 'personas_page.dart';
 import 'providers_page.dart';
 import 'sync_page.dart';
+import 'web_search_page.dart';
 import 'workspace_page.dart';
 
 class SettingsPage extends StatelessWidget {
@@ -100,6 +102,28 @@ class SettingsPage extends StatelessWidget {
               subtitle: Text('${controller.data.files.length} 个文件 · 可查看和导出'),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () => _push(context, const WorkspacePage()),
+            ),
+          ),
+          const SectionTitle(
+            '联网搜索',
+            subtitle: 'AI 工具的网页搜索与读取（AnySearch）',
+          ),
+          SettingCard(
+            child: FutureBuilder<String?>(
+              future: controller.secrets.read(SecretStore.anySearchKey),
+              builder: (context, snapshot) {
+                final hasKey = (snapshot.data ?? '').trim().isNotEmpty;
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const _SettingIcon(Icons.travel_explore_rounded),
+                  title: const Text('AnySearch'),
+                  subtitle: Text(
+                    hasKey ? '已配置 API Key · 使用账号额度' : '未配置 Key · 使用匿名额度',
+                  ),
+                  trailing: const Icon(Icons.chevron_right_rounded),
+                  onTap: () => _push(context, const WebSearchPage()),
+                );
+              },
             ),
           ),
           const SectionTitle(

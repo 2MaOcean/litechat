@@ -112,6 +112,7 @@ class SyncPack {
     });
     addJson('files.json', {
       'items': data.files.map((e) => e.toJson()).toList(),
+      'folders': data.folders,
     });
     addJson('tombstones.json', data.tombstones.toJson());
     for (final c in data.conversations) {
@@ -181,6 +182,14 @@ class SyncPack {
               e.map((k, v) => MapEntry(k.toString(), v)),
             ),
           )
+          .toList();
+    }
+    if (files != null && files['folders'] is List) {
+      data.folders = (files['folders'] as List)
+          .whereType<String>()
+          .map(AppData.normalizePath)
+          .where((e) => e.isNotEmpty)
+          .toSet()
           .toList();
     }
     final tombstones = readJson('tombstones.json');

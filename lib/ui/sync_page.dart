@@ -1,16 +1,20 @@
 import 'dart:async';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../config.dart';
 import '../secrets.dart';
 import '../sync_pack.dart';
 import '../state.dart';
 import '../sync/onedrive_auth.dart';
+import '../sync/onedrive_web.dart';
 import 'common.dart';
+import 'onedrive_login_page.dart';
 
 class SettingsSyncPage extends StatefulWidget {
   const SettingsSyncPage({super.key});
@@ -38,6 +42,15 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
   DeviceCodeInfo? _deviceCode;
   bool _loggingIn = false;
   bool _loginCancelled = false;
+  bool _webLoggingIn = false;
+  bool _webLoginPageOpen = false;
+  Completer<void>? _webLoginCancel;
+
+  bool get _supportsInAppWebLogin =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS ||
+          defaultTargetPlatform == TargetPlatform.macOS);
 
   @override
   void didChangeDependencies() {
@@ -68,6 +81,9 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
 
   @override
   void dispose() {
+    if (_webLoginCancel != null && !_webLoginCancel!.isCompleted) {
+      _webLoginCancel!.complete();
+    }
     _webDavUrl.dispose();
     _webDavUser.dispose();
     _webDavPassword.dispose();
@@ -160,17 +176,8 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
   }
 
   Future<void> _startLogin() async {
-    if (_clientId.text.trim().isEmpty) {
-      showToast(context, '请先填写 Azure 应用（客户端）ID', error: true);
-      return;
-    }
+    if (!await _prepareLoginFields()) return;
     final c = _controller;
-    // 保存 client id / tenant 供后续刷新使用
-    c.data.settings.oneDriveClientId = _clientId.text.trim();
-    c.data.settings.oneDriveTenant =
-        _tenant.text.trim().isEmpty ? 'common' : _tenant.text.trim();
-    c.data.settings.syncBackend = 'onedrive';
-    await c.saveSettings();
     setState(() {
       _busy = true;
       _loginCancelled = false;
@@ -204,26 +211,7 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
         info,
         isCancelled: () async => _loginCancelled,
       );
-      if (!mounted) return;
-      setState(() {
-        _loggingIn = false;
-        _busy = false;
-        _oneDriveSignedIn = true;
-        _deviceCode = null;
-        _status = 'OneDrive 登录成功';
-      });
-      showToast(context, 'OneDrive 登录成功');
-      if (_syncPassword.text.isNotEmpty) {
-        // 登录后自动识别云端同步包并立即同步
-        await _sync();
-      } else {
-        // 如果没有填写密码，尝试读取已记住的同步密码
-        final saved = await _controller.syncService.getSyncPassword();
-        if (saved != null && saved.isNotEmpty && mounted) {
-          _syncPassword.text = saved;
-          await _sync();
-        }
-      }
+      await _afterLogin();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -232,6 +220,159 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
         _status = _loginCancelled ? '已取消登录' : '登录失败：$e';
       });
       if (!_loginCancelled) showToast(context, e.toString(), error: true);
+    }
+  }
+
+  /// 各种 OneDrive 登录方式成功后的统一收尾：标记已登录并自动同步。
+  Future<void> _afterLogin() async {
+    if (!mounted) return;
+    setState(() {
+      _loggingIn = false;
+      _webLoggingIn = false;
+      _busy = false;
+      _oneDriveSignedIn = true;
+      _deviceCode = null;
+      _webLoginCancel = null;
+      _status = 'OneDrive 登录成功';
+    });
+    showToast(context, 'OneDrive 登录成功');
+    if (_syncPassword.text.isNotEmpty) {
+      // 登录后自动识别云端同步包并立即同步
+      await _sync();
+    } else {
+      // 如果没有填写密码，尝试读取已记住的同步密码
+      final saved = await _controller.syncService.getSyncPassword();
+      if (saved != null && saved.isNotEmpty && mounted) {
+        _syncPassword.text = saved;
+        await _sync();
+      }
+    }
+  }
+
+  /// 保存登录前填写的 client id / tenant。
+  Future<bool> _prepareLoginFields() async {
+    if (_clientId.text.trim().isEmpty && !hasBuiltInOneDriveApp) {
+      showToast(context, '请先填写 Azure 应用（客户端）ID', error: true);
+      return false;
+    }
+    final c = _controller;
+    c.data.settings.oneDriveClientId = _clientId.text.trim();
+    c.data.settings.oneDriveTenant =
+        _tenant.text.trim().isEmpty ? 'common' : _tenant.text.trim();
+    c.data.settings.syncBackend = 'onedrive';
+    await c.saveSettings();
+    return true;
+  }
+
+  /// 图形界面登录：应用内 WebView / 系统浏览器（授权码 + PKCE）。
+  Future<void> _startWebLogin() async {
+    if (!await _prepareLoginFields()) return;
+    setState(() {
+      _loggingIn = true;
+      _webLoggingIn = true;
+      _loginCancelled = false;
+      _webLoginCancel = Completer<void>();
+      _deviceCode = null;
+      _status = '正在打开登录页面…';
+    });
+    try {
+      if (_supportsInAppWebLogin) {
+        final login = _controller.startOneDriveWebLogin();
+        if (!mounted) return;
+        _webLoginPageOpen = true;
+        OneDriveWebLoginResult? result;
+        try {
+          result = await Navigator.of(context).push<OneDriveWebLoginResult>(
+            MaterialPageRoute(
+              fullscreenDialog: true,
+              builder: (_) => OneDriveLoginPage(login: login),
+            ),
+          );
+        } finally {
+          _webLoginPageOpen = false;
+        }
+        if (!mounted) return;
+        if (result == null || result.code == null) {
+          if (result != null && result.useSystemBrowser) {
+            await _systemBrowserLogin();
+            return;
+          }
+          setState(() {
+            _loggingIn = false;
+            _webLoggingIn = false;
+            _webLoginCancel = null;
+            _loginCancelled = true;
+            _status = '已取消登录';
+          });
+          return;
+        }
+        await _completeWebLogin(login, result.code!);
+      } else {
+        await _systemBrowserLogin();
+      }
+    } on OneDriveCancelled {
+      if (!mounted) return;
+      setState(() {
+        _loggingIn = false;
+        _webLoggingIn = false;
+        _webLoginCancel = null;
+        _loginCancelled = true;
+        _status = '已取消登录';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loggingIn = false;
+        _webLoggingIn = false;
+        _loginCancelled = false;
+        _status = '登录失败：$e';
+      });
+      showToast(context, e.toString(), error: true);
+    }
+  }
+
+  Future<void> _systemBrowserLogin() async {
+    if (!mounted) return;
+    setState(() {
+      _loggingIn = true;
+      _webLoggingIn = true;
+      _status = '已打开系统浏览器，请完成 Microsoft 登录…';
+    });
+    final cancel = _webLoginCancel ??= Completer<void>();
+    final result = await startSystemBrowserWebLogin(
+      prepare: (redirectUri) async =>
+          _controller.startOneDriveWebLogin(redirectUri: redirectUri),
+      openBrowser: (uri) =>
+          launchUrl(uri, mode: LaunchMode.externalApplication),
+      cancel: cancel.future,
+    );
+    if (!mounted) return;
+    await _completeWebLogin(result.login, result.code);
+  }
+
+  Future<void> _completeWebLogin(OneDriveWebLogin login, String code) async {
+    if (!mounted) return;
+    setState(() {
+      _webLoggingIn = false;
+      _status = '正在验证登录…';
+    });
+    await _controller.completeOneDriveWebLogin(login: login, code: code);
+    await _afterLogin();
+  }
+
+  void _cancelWebLogin() {
+    if (_webLoginPageOpen) {
+      Navigator.of(context).maybePop();
+      return;
+    }
+    final c = _webLoginCancel;
+    if (c != null && !c.isCompleted) c.complete();
+    if (mounted) {
+      setState(() {
+        _status = '已取消登录';
+        _loggingIn = false;
+        _webLoggingIn = false;
+      });
     }
   }
 
@@ -676,48 +817,83 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                TextField(
-                  controller: _clientId,
-                  decoration: const InputDecoration(
-                    labelText: 'Azure 应用（客户端）ID',
-                    hintText: '在 Azure 门户注册应用后获得',
+                if (!hasBuiltInOneDriveApp) ...[
+                  TextField(
+                    controller: _clientId,
+                    decoration: const InputDecoration(
+                      labelText: 'Azure 应用（客户端）ID',
+                      hintText: '在 Azure 门户注册应用后获得',
+                    ),
                   ),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _tenant,
-                  decoration: const InputDecoration(
-                    labelText: '租户',
-                    hintText: 'common（个人与工作账号都支持）',
-                    helperText: '可填 common / consumers / organizations，或你的租户 ID',
-                    helperMaxLines: 2,
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _tenant,
+                    decoration: const InputDecoration(
+                      labelText: '租户',
+                      hintText: 'common（个人与工作账号都支持）',
+                      helperText: '可填 common / consumers / organizations，或你的租户 ID',
+                      helperMaxLines: 2,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  '准备步骤：\n'
-                  '1. 在 Azure 门户「应用注册」里新建应用（任意名称）。\n'
-                  '2. 受支持的账户类型选择「任何组织目录中的账户和个人 Microsoft 账户」。\n'
-                  '3. 身份验证 → 高级设置 → 允许公共客户端流 = 是（设备码登录需要）。\n'
-                  '4. API 权限添加 Microsoft Graph 的委托权限 Files.ReadWrite.AppFolder（通常默认已有），并授予管理员同意（如可）。\n'
-                  '5. 把应用（客户端）ID 填到上面，点击登录。',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
-                    height: 1.55,
+                  const SizedBox(height: 12),
+                  Text(
+                    '准备步骤：\n'
+                    '1. 在 Azure 门户「应用注册」里新建应用（任意名称），受支持的账户类型选择「任何组织目录中的账户和个人 Microsoft 账户」。\n'
+                    '2. 身份验证 → 添加平台 → 移动和桌面应用程序，添加重定向 URI：http://localhost/callback（网页登录需要）。\n'
+                    '3. 身份验证 → 高级设置 → 允许公共客户端流 = 是。\n'
+                    '4. API 权限添加 Microsoft Graph 的委托权限 Files.ReadWrite.AppFolder（通常默认已有），可授予管理员同意。\n'
+                    '5. 把应用（客户端）ID 填到上面，点击「网页登录」或「设备码登录」。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      height: 1.55,
+                    ),
                   ),
-                ),
+                ] else
+                  Text(
+                    '使用 LiteChat 内置的 OneDrive 应用登录，无需填写客户端 ID。\n'
+                    '登录后数据保存在你的 OneDrive 应用专用文件夹（AppFolder）中。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                      height: 1.55,
+                    ),
+                  ),
                 const SizedBox(height: 14),
-                if (!_oneDriveSignedIn)
+                if (!_oneDriveSignedIn) ...[
                   Row(
                     children: [
                       Expanded(
                         child: FilledButton.icon(
-                          onPressed: _busy || _loggingIn ? null : _startLogin,
+                          onPressed: _busy || _loggingIn ? null : _startWebLogin,
                           icon: const Icon(Icons.login_rounded, size: 19),
-                          label: Text(_loggingIn ? '等待登录…' : '登录 OneDrive'),
+                          label: Text(
+                            _webLoggingIn
+                                ? '等待网页登录…'
+                                : (_supportsInAppWebLogin
+                                      ? '网页登录（图形界面）'
+                                      : '网页登录（系统浏览器）'),
+                          ),
                         ),
                       ),
-                      if (_loggingIn) ...[
+                      if (_webLoggingIn) ...[
+                        const SizedBox(width: 8),
+                        OutlinedButton(
+                          onPressed: _cancelWebLogin,
+                          child: const Text('取消'),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: OutlinedButton.icon(
+                          onPressed: _busy || _loggingIn ? null : _startLogin,
+                          icon: const Icon(Icons.qr_code_2_rounded, size: 18),
+                          label: Text(_loggingIn && !_webLoggingIn ? '等待设备码…' : '设备码登录'),
+                        ),
+                      ),
+                      if (_loggingIn && !_webLoggingIn) ...[
                         const SizedBox(width: 8),
                         OutlinedButton(
                           onPressed: () => setState(() => _loginCancelled = true),
@@ -725,7 +901,17 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
                         ),
                       ],
                     ],
-                  )
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    _supportsInAppWebLogin
+                        ? '网页登录会在应用内打开 Microsoft 页面；若被限制，可改用系统浏览器或设备码。'
+                        : '当前平台没有内置 WebView，网页登录会在系统浏览器中完成，完成后请回到应用。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ]
                 else
                   Row(
                     children: [

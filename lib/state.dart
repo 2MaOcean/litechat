@@ -4,7 +4,9 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import 'anysearch.dart';
 import 'api_client.dart';
+import 'config.dart';
 import 'data.dart';
 import 'merge.dart';
 import 'models.dart';
@@ -170,6 +172,7 @@ class ChatController extends ChangeNotifier {
     String? model,
     bool? useMemory,
     bool? useFiles,
+    bool? useWeb,
     bool? tempPersonaEnabled,
     String? tempPersonaId,
     bool? tempRequirementEnabled,
@@ -179,6 +182,7 @@ class ChatController extends ChangeNotifier {
     if (model != null) conv.model = model;
     if (useMemory != null) conv.useMemory = useMemory;
     if (useFiles != null) conv.useFiles = useFiles;
+    if (useWeb != null) conv.useWeb = useWeb;
     if (tempPersonaEnabled != null) conv.tempPersonaEnabled = tempPersonaEnabled;
     if (tempPersonaId != null || tempPersonaEnabled == false) {
       conv.tempPersonaId = tempPersonaId;
@@ -302,9 +306,29 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
     await store.saveConversation(conv);
 
-    final registry = ToolRegistry(data);
+    final registry = ToolRegistry(
+      data,
+      anySearch: AnySearchClient(
+        apiKey: () => secrets.read(SecretStore.anySearchKey),
+      ),
+      aiComplete: (prompt) async {
+        final result = await api.streamChat(
+          provider: p,
+          model: modelName,
+          messages: [
+            {'role': 'user', 'content': prompt},
+          ],
+        );
+        return result.content;
+      },
+    );
+    final useAnyTools = conv.useMemory || conv.useFiles || conv.useWeb;
     final tools = p.toolsEnabled
-        ? registry.schemas(memory: conv.useMemory, files: conv.useFiles)
+        ? registry.schemas(
+            memory: conv.useMemory,
+            files: conv.useFiles,
+            web: conv.useWeb,
+          )
         : <Map<String, dynamic>>[];
 
     try {
@@ -321,7 +345,7 @@ class ChatController extends ChangeNotifier {
           provider: p,
           model: modelName,
           messages: sanitizeApiMessages(apiMessages),
-          tools: conv.useMemory || conv.useFiles ? tools : null,
+          tools: useAnyTools ? tools : null,
           cancelSignal: cancel.stream.first,
           onDelta: (delta) {
             if (delta.content.isNotEmpty) current.content += delta.content;
@@ -376,7 +400,7 @@ class ChatController extends ChangeNotifier {
         }
         if (changed) {
           await store.saveMemory(data.memories);
-          await store.saveFiles(data.files);
+          await store.saveFiles(data.files, data.folders);
           await store.saveTombstones(data.tombstones);
         }
         notifyListeners();
@@ -572,21 +596,24 @@ class ChatController extends ChangeNotifier {
   // ---------- 工作区文件 ----------
 
   Future<void> saveWorkspaceFile(WorkspaceFile file) async {
-    file.updatedAt = nowMs();
+    // 文件被删除后同名重建时，更新时间必须晚于删除标记，否则同步合并会再次删掉它。
+    final deletedAt = data.tombstones.files[file.path] ?? 0;
+    final now = nowMs();
+    file.updatedAt = now > deletedAt ? now : deletedAt + 1;
     final index = data.files.indexWhere((f) => f.path == file.path);
     if (index >= 0) {
       data.files[index] = file;
     } else {
       data.files.add(file);
     }
-    await store.saveFiles(data.files);
+    await store.saveFiles(data.files, data.folders);
     notifyListeners();
   }
 
   Future<void> deleteWorkspaceFile(WorkspaceFile file) async {
     data.files.removeWhere((f) => f.path == file.path);
     data.tombstones.markDeleted('files', file.path, nowMs());
-    await store.saveFiles(data.files);
+    await store.saveFiles(data.files, data.folders);
     await store.saveTombstones(data.tombstones);
     notifyListeners();
   }
@@ -684,9 +711,42 @@ class ChatController extends ChangeNotifier {
   Future<DeviceCodeInfo> startOneDriveLogin() async {
     final auth = OneDriveAuth(client: http.Client());
     return auth.startDeviceCode(
-      clientId: data.settings.oneDriveClientId,
-      tenant: data.settings.oneDriveTenant,
+      clientId: effectiveOneDriveClientId(data.settings.oneDriveClientId),
+      tenant: effectiveOneDriveTenant(data.settings.oneDriveTenant),
     );
+  }
+
+  /// 开始网页登录（授权码 + PKCE），返回登录地址和状态。
+  OneDriveWebLogin startOneDriveWebLogin({
+    String redirectUri = OneDriveAuth.defaultWebRedirectUri,
+  }) {
+    final auth = OneDriveAuth(client: http.Client());
+    return auth.startWebLogin(
+      clientId: effectiveOneDriveClientId(data.settings.oneDriveClientId),
+      tenant: effectiveOneDriveTenant(data.settings.oneDriveTenant),
+      redirectUri: redirectUri,
+    );
+  }
+
+  /// 用网页登录拿到的授权码换取令牌，并保存到安全存储。
+  Future<OneDriveTokens> completeOneDriveWebLogin({
+    required OneDriveWebLogin login,
+    required String code,
+  }) async {
+    final auth = OneDriveAuth(client: http.Client());
+    final tokens = await auth.exchangeCode(
+      clientId: effectiveOneDriveClientId(data.settings.oneDriveClientId),
+      tenant: effectiveOneDriveTenant(data.settings.oneDriveTenant),
+      code: code,
+      codeVerifier: login.codeVerifier,
+      redirectUri: login.redirectUri,
+    );
+    await secrets.write(
+      SecretStore.oneDriveTokensKey,
+      jsonEncode(tokens.toJson()),
+    );
+    notifyListeners();
+    return tokens;
   }
 
   Future<OneDriveTokens> waitOneDriveLogin(
@@ -695,8 +755,8 @@ class ChatController extends ChangeNotifier {
   }) async {
     final auth = OneDriveAuth(client: http.Client());
     final tokens = await auth.pollDeviceCode(
-      clientId: data.settings.oneDriveClientId,
-      tenant: data.settings.oneDriveTenant,
+      clientId: effectiveOneDriveClientId(data.settings.oneDriveClientId),
+      tenant: effectiveOneDriveTenant(data.settings.oneDriveTenant),
       info: info,
       isCancelled: isCancelled,
     );

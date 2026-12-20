@@ -225,7 +225,8 @@ class _ChatPageState extends State<ChatPage> {
           if (conv.tempPersonaEnabled ||
               conv.tempRequirementEnabled ||
               !conv.useMemory ||
-              !conv.useFiles)
+              !conv.useFiles ||
+              !conv.useWeb)
             _ChatConfigStrip(conversation: conv),
           Expanded(
             child: path.isEmpty
@@ -503,6 +504,7 @@ class _ChatConfigStrip extends StatelessWidget {
             ),
           if (!conversation.useMemory) const Pill('记忆关闭', icon: Icons.memory_rounded),
           if (!conversation.useFiles) const Pill('文件工具关闭', icon: Icons.folder_off_outlined),
+          if (!conversation.useWeb) const Pill('联网关闭', icon: Icons.public_off_outlined),
         ],
       ),
     );

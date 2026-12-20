@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../config.dart';
 import '../data.dart';
 import '../merge.dart';
 import '../models.dart';
@@ -118,8 +119,9 @@ class SyncService {
   }
 
   Future<OneDriveBackend> oneDriveBackend(AppSettings settings) async {
-    if (settings.oneDriveClientId.trim().isEmpty) {
-      throw SyncException('请先填写 OneDrive 应用（客户端）ID');
+    final clientId = effectiveOneDriveClientId(settings.oneDriveClientId);
+    if (clientId.isEmpty) {
+      throw SyncException('尚未配置 OneDrive 应用（客户端）ID');
     }
     final raw = await readOneDriveTokens();
     if (raw == null) {
@@ -128,8 +130,8 @@ class SyncService {
     var tokens = OneDriveTokens.fromJson(raw);
     final auth = OneDriveAuth(client: _client);
     return OneDriveBackend(
-      clientId: settings.oneDriveClientId,
-      tenant: settings.oneDriveTenant,
+      clientId: clientId,
+      tenant: effectiveOneDriveTenant(settings.oneDriveTenant),
       fileName: settings.webDavFileName.isEmpty
           ? 'litechat-sync.lcpk'
           : settings.webDavFileName,
@@ -143,8 +145,8 @@ class SyncService {
           throw SyncException('OneDrive 登录已过期，请重新登录');
         }
         tokens = await auth.refresh(
-          clientId: settings.oneDriveClientId,
-          tenant: settings.oneDriveTenant,
+          clientId: clientId,
+          tenant: effectiveOneDriveTenant(settings.oneDriveTenant),
           refreshToken: tokens.refreshToken,
         );
         await secrets.write(

@@ -312,6 +312,8 @@ class Tombstones {
     'providers': providers,
   };
 
+  /// 文件夹删除标记也放在 files 里（key 为 `dir:<path>`），同步时会自然合并。
+
   Tombstones clone() => Tombstones.fromJson(toJson());
 
   static void mergeMap(Map<String, int> into, Map<String, int> other) {
@@ -320,6 +322,25 @@ class Tombstones {
         into[key] = value;
       }
     });
+  }
+
+  /// 文件夹以 `dir:<path>` 记录删除标记，与普通文件标记区分开。
+  static String folderKey(String path) => 'dir:$path';
+
+  bool isFolderDeleted(String path) {
+    final deletedAt = files[folderKey(path)];
+    return deletedAt != null;
+  }
+
+  void markFolderDeleted(String path, int at) {
+    final key = folderKey(path);
+    if (!files.containsKey(key) || (files[key] ?? 0) < at) {
+      files[key] = at;
+    }
+  }
+
+  void clearFolderDeleted(String path) {
+    files.remove(folderKey(path));
   }
 
   void merge(Tombstones other) {
@@ -485,6 +506,7 @@ class Conversation {
     this.pinned = false,
     this.useMemory = true,
     this.useFiles = true,
+    this.useWeb = true,
     this.tempPersonaEnabled = false,
     this.tempPersonaId,
     this.tempRequirementEnabled = false,
@@ -504,6 +526,9 @@ class Conversation {
   bool pinned;
   bool useMemory;
   bool useFiles;
+
+  /// 是否允许联网工具（read-web / search-web / search-aiweb）。
+  bool useWeb;
 
   /// 单对话临时人设：开启后使用 tempPersonaId（null 表示不使用人设），
   /// 覆盖全局默认人设，仅对当前对话生效。
@@ -533,6 +558,7 @@ class Conversation {
     pinned: _bool(j['pinned']),
     useMemory: _bool(j['useMemory'], true),
     useFiles: _bool(j['useFiles'], true),
+    useWeb: _bool(j['useWeb'], true),
     tempPersonaEnabled: _bool(j['tempPersonaEnabled']),
     tempPersonaId: j['tempPersonaId'] is String
         ? j['tempPersonaId'] as String
@@ -553,6 +579,7 @@ class Conversation {
     'pinned': pinned,
     'useMemory': useMemory,
     'useFiles': useFiles,
+    'useWeb': useWeb,
     'tempPersonaEnabled': tempPersonaEnabled,
     'tempPersonaId': tempPersonaId,
     'tempRequirementEnabled': tempRequirementEnabled,

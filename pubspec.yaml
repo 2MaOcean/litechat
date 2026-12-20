@@ -1,7 +1,7 @@
 name: litechat
 description: "LiteChat — 轻量的多端 AI 聊天客户端，支持自定义 API、加密网盘同步。"
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: ^3.14.3
@@ -21,6 +21,10 @@ dependencies:
   cryptography: ^2.9.0
   archive: ^4.7.1
   url_launcher: ^6.3.3
+  crypto: ^3.0.6
+  webview_flutter: ^4.14.1
+  html: ^0.15.6
+  xml: ^7.0.0
 
 dev_dependencies:
   flutter_test:

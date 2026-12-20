@@ -21,6 +21,7 @@ class SecretStore {
   static const String webDavPasswordKey = 'webdav_password';
   static const String oneDriveTokensKey = 'onedrive_tokens';
   static const String lastSyncKey = 'last_sync_ms';
+  static const String anySearchKey = 'anysearch_api_key';
 
   File get _fallbackFile => File(p.join(dir.path, 'secrets.json'));
 

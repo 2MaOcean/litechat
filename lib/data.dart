@@ -14,6 +14,7 @@ class AppData {
     List<MemoryItem>? memories,
     List<Conversation>? conversations,
     List<WorkspaceFile>? files,
+    List<String>? folders,
     Tombstones? tombstones,
     this.deviceId = '',
   }) : settings = settings ?? AppSettings(),
@@ -21,6 +22,7 @@ class AppData {
        memories = memories ?? <MemoryItem>[],
        conversations = conversations ?? <Conversation>[],
        files = files ?? <WorkspaceFile>[],
+       folders = folders ?? <String>[],
        tombstones = tombstones ?? Tombstones();
 
   AppSettings settings;
@@ -28,6 +30,9 @@ class AppData {
   List<MemoryItem> memories;
   List<Conversation> conversations;
   List<WorkspaceFile> files;
+
+  /// 工作区中的空目录（文件的上级目录可以从文件路径推导出来）。
+  List<String> folders;
   Tombstones tombstones;
   String deviceId;
 
@@ -71,6 +76,21 @@ class AppData {
     return null;
   }
 
+  /// 工作区中的所有目录：显式保存的空目录 + 文件路径隐含的上级目录。
+  List<String> allFolderPaths() {
+    final set = <String>{...folders};
+    for (final f in files) {
+      final parts = f.path.split('/');
+      for (var i = 1; i < parts.length; i++) {
+        final dir = parts.sublist(0, i).join('/');
+        if (dir.isNotEmpty) set.add(dir);
+      }
+    }
+    set.removeWhere((e) => e.isEmpty);
+    final list = set.toList()..sort();
+    return list;
+  }
+
   /// 用于判断两个数据是否一致的稳定表示（不含设备 ID 与设置中的更新时间）。
   Map<String, dynamic> toJsonForCompare() {
     List<T> sorted<T>(Iterable<T> items, String Function(T) key) {
@@ -106,6 +126,7 @@ class AppData {
       'personas': personaJsons,
       'memories': memoryJsons,
       'files': fileJsons,
+      'folders': [...folders]..sort(),
       'tombstones': tombstones.toJson(),
       'conversations': convs,
     };
@@ -211,6 +232,14 @@ class LocalStore {
           )
           .toList();
     }
+    if (filesJson != null && filesJson['folders'] is List) {
+      data.folders = (filesJson['folders'] as List)
+          .whereType<String>()
+          .map(AppData.normalizePath)
+          .where((e) => e.isNotEmpty)
+          .toSet()
+          .toList();
+    }
     final tombs = await _read('tombstones.json');
     if (tombs != null) data.tombstones = Tombstones.fromJson(tombs);
 
@@ -256,7 +285,10 @@ class LocalStore {
     );
     await _writeAtomic(
       'files.json',
-      jsonEncode({'items': data.files.map((e) => e.toJson()).toList()}),
+      jsonEncode({
+        'items': data.files.map((e) => e.toJson()).toList(),
+        'folders': data.folders,
+      }),
     );
     await _writeAtomic('tombstones.json', jsonEncode(data.tombstones.toJson()));
     await _writeAtomic('device.json', jsonEncode({'deviceId': data.deviceId}));
@@ -303,10 +335,16 @@ class LocalStore {
     );
   }
 
-  Future<void> saveFiles(List<WorkspaceFile> files) async {
+  Future<void> saveFiles(
+    List<WorkspaceFile> files, [
+    List<String> folders = const <String>[],
+  ]) async {
     await _writeAtomic(
       'files.json',
-      jsonEncode({'items': files.map((e) => e.toJson()).toList()}),
+      jsonEncode({
+        'items': files.map((e) => e.toJson()).toList(),
+        'folders': folders,
+      }),
     );
   }
 

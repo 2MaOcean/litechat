@@ -49,6 +49,7 @@ class MergeEngine {
         (f) => f.clone(),
         (old, fresh) => old.clone()..path = fresh.path,
       ),
+      folders: {...local.folders, ...remote.folders}.toList(),
       conversations: _mergeConversations(local, remote),
       tombstones: mergedTombstones,
       deviceId: local.deviceId,
@@ -62,6 +63,9 @@ class MergeEngine {
     );
     result.files.removeWhere(
       (e) => result.tombstones.isDeleted('files', e.path, e.updatedAt),
+    );
+    result.folders.removeWhere(
+      (e) => result.tombstones.isFolderDeleted(e),
     );
     result.conversations.removeWhere(
       (c) => result.tombstones.isDeleted('conversations', c.id, c.updatedAt),
@@ -223,6 +227,7 @@ class MergeEngine {
       merged.pinned = newer.pinned || merged.pinned;
       merged.useMemory = newer.useMemory;
       merged.useFiles = newer.useFiles;
+      merged.useWeb = newer.useWeb;
       merged.tempPersonaEnabled = newer.tempPersonaEnabled;
       merged.tempPersonaId = newer.tempPersonaId;
       merged.tempRequirementEnabled = newer.tempRequirementEnabled;

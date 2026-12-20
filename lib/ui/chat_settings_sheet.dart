@@ -231,6 +231,16 @@ class _ChatSettingsSheetState extends State<ChatSettingsSheet> {
                       if (context.mounted) setState(() {});
                     },
                   ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('联网搜索'),
+                    subtitle: const Text('允许模型搜索网页、读取网页和生成带来源的 AI 答案'),
+                    value: conv.useWeb,
+                    onChanged: (v) async {
+                      await controller.updateConversationSettings(conv, useWeb: v);
+                      if (context.mounted) setState(() {});
+                    },
+                  ),
                 ],
               ),
             ),
