@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -363,38 +364,45 @@ class _WorkspacePageState extends State<WorkspacePage> {
       return;
     }
     if (!mounted) return;
-    final stop = await showDialog<bool>(
-      context: context,
-      barrierDismissible: false,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) {
-          final seconds = sharedVoice.recordSeconds;
-          return AlertDialog(
-            title: const Text('正在录音'),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Icon(Icons.fiber_manual_record, color: Colors.red),
-                const SizedBox(height: 8),
-                Text('已录制 $seconds 秒'),
-                const SizedBox(height: 6),
-                const Text('点「停止」保存到工作区，点「取消」放弃。'),
-              ],
-            ),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('取消'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
-                child: const Text('停止并保存'),
+    // 用 ValueNotifier + 定时器实时刷新录音秒数。
+    final elapsed = ValueNotifier<int>(0);
+    final ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      elapsed.value = sharedVoice.recordSeconds;
+    });
+    bool? stop;
+    try {
+      stop = await showDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => AlertDialog(
+          title: const Text('正在录音'),
+          content: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Icon(Icons.fiber_manual_record, color: Colors.red),
+              const SizedBox(width: 10),
+              ValueListenableBuilder<int>(
+                valueListenable: elapsed,
+                builder: (_, value, __) => Text('已录制 $value 秒'),
               ),
             ],
-          );
-        },
-      ),
-    );
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('停止并保存到工作区'),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      ticker.cancel();
+      elapsed.dispose();
+    }
     final path = await sharedVoice.stopRecording(discard: stop != true);
     if (stop != true || path == null || !mounted) return;
     try {
