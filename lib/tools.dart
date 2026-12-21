@@ -1111,8 +1111,10 @@ class ToolRegistry {
       default:
         throw ToolException('不支持的编辑操作：$operation');
     }
-    if (updated.length > maxFileSize) {
-      throw ToolException('编辑后的文件过大（上限 $maxFileSize 字符）');
+    // 已上传的大文本文件允许被小幅编辑或删减，但不能通过 edit-file 继续变大。
+    final limit = original.length > maxFileSize ? original.length : maxFileSize;
+    if (updated.length > limit) {
+      throw ToolException('编辑后的文件过大（上限 $limit 字符）');
     }
     file.content = updated;
     file.updatedAt = _fileStamp(path);

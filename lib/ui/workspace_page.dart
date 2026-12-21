@@ -846,8 +846,8 @@ class _FileEditPageState extends State<FileEditPage> {
       showToast(context, '请填写文件名', error: true);
       return;
     }
-    if (_content.text.length > 200 * 1024) {
-      showToast(context, '文本文件过大（上限 200KB）；更大的内容可作为二进制文件上传', error: true);
+    if (utf8.encode(_content.text).length > maxWorkspaceFileBytes) {
+      showToast(context, '文件过大（工作区上限 10MB）', error: true);
       return;
     }
     final controller = context.read<ChatController>();

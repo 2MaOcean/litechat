@@ -5,6 +5,7 @@ import '../models.dart';
 import '../state.dart';
 import 'common.dart';
 import 'sync_page.dart';
+import 'workspace_page.dart';
 
 class DrawerContent extends StatefulWidget {
   const DrawerContent({
@@ -177,6 +178,18 @@ class _DrawerContentState extends State<DrawerContent> {
                     icon: const Icon(Icons.sync_rounded, size: 18),
                     label: const Text('同步与数据'),
                   ),
+                ),
+                IconButton(
+                  tooltip: '工作区文件',
+                  visualDensity: VisualDensity.compact,
+                  icon: const Icon(Icons.folder_copy_outlined, size: 20),
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const WorkspacePage(),
+                      ),
+                    );
+                  },
                 ),
                 if (controller.generating)
                   Padding(

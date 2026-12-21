@@ -128,6 +128,23 @@ void main() {
     });
   });
 
+  group('Text attachment detection', () {
+    test('isTextFile matches txt, log, no extension and code files', () {
+      MessageAttachment make(String name, String mime, {String kind = 'file'}) =>
+          MessageAttachment(id: 'a', kind: kind, mime: mime, name: name);
+      expect(make('notes.txt', 'text/plain').isTextFile, isTrue);
+      expect(make('app.log', 'application/octet-stream').isTextFile, isTrue);
+      expect(make('README', 'application/octet-stream').isTextFile, isTrue);
+      expect(make('data.json', 'application/json').isTextFile, isTrue);
+      expect(make('main.dart', 'application/octet-stream').isTextFile, isTrue);
+      expect(make('pic.png', 'image/png').isTextFile, isFalse);
+      expect(make('clip.mp4', 'video/mp4').isTextFile, isFalse);
+      expect(make('sound.wav', 'audio/wav').isTextFile, isFalse);
+      expect(make('doc.pdf', 'application/pdf').isTextFile, isFalse);
+      expect(make('x.txt', 'text/plain', kind: 'image').isTextFile, isFalse);
+    });
+  });
+
   group('Text attachment prompt', () {
     test('text file content is inlined for the model', () {
       final data = sampleData();
