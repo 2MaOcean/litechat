@@ -91,7 +91,9 @@ class WebDavBackend implements RemoteBackend {
   @override
   Future<Uint8List?> download() async {
     try {
-      final res = await _client.get(fileUri, headers: _headers);
+      final res = await _client
+          .get(fileUri, headers: _headers)
+          .timeout(const Duration(seconds: 60));
       if (res.statusCode == 404) return null;
       if (res.statusCode == 401 || res.statusCode == 403) {
         throw RemoteSyncException(
@@ -118,7 +120,9 @@ class WebDavBackend implements RemoteBackend {
         'Content-Type': 'application/octet-stream',
       });
       req.bodyBytes = bytes;
-      final streamed = await _client.send(req);
+      final streamed = await _client
+          .send(req)
+          .timeout(const Duration(seconds: 120));
       final res = await http.Response.fromStream(streamed);
       if (res.statusCode == 401 || res.statusCode == 403) {
         throw RemoteSyncException(
@@ -140,7 +144,9 @@ class WebDavBackend implements RemoteBackend {
     try {
       final req = http.Request('HEAD', fileUri);
       req.headers.addAll(_headers);
-      final streamed = await _client.send(req);
+      final streamed = await _client
+          .send(req)
+          .timeout(const Duration(seconds: 30));
       final res = await http.Response.fromStream(streamed);
       if (res.statusCode == 404) return null;
       if (res.statusCode == 401 || res.statusCode == 403) {
@@ -199,10 +205,9 @@ class OneDriveBackend implements RemoteBackend {
   Future<Uint8List?> download() async {
     final token = await getAccessToken();
     try {
-      final res = await _client.get(
-        _itemUri('/content'),
-        headers: _auth(token),
-      );
+      final res = await _client
+          .get(_itemUri('/content'), headers: _auth(token))
+          .timeout(const Duration(seconds: 60));
       if (res.statusCode == 404) return null;
       if (res.statusCode == 401) {
         throw RemoteSyncException('OneDrive 登录已失效，请重新登录');
@@ -231,7 +236,9 @@ class OneDriveBackend implements RemoteBackend {
       createReq.body = jsonEncode({
         'item': {'@microsoft.graph.conflictBehavior': 'replace'},
       });
-      final createStreamed = await _client.send(createReq);
+      final createStreamed = await _client
+          .send(createReq)
+          .timeout(const Duration(seconds: 60));
       final createRes = await http.Response.fromStream(createStreamed);
       if (createRes.statusCode == 401) {
         throw RemoteSyncException('OneDrive 登录已失效，请重新登录');
@@ -258,7 +265,9 @@ class OneDriveBackend implements RemoteBackend {
           'Content-Type': 'application/octet-stream',
         });
         req.bodyBytes = chunk;
-        final streamed = await _client.send(req);
+        final streamed = await _client
+            .send(req)
+            .timeout(const Duration(seconds: 120));
         final res = await http.Response.fromStream(streamed);
         last = res;
         if (res.statusCode == 202) {
@@ -285,10 +294,9 @@ class OneDriveBackend implements RemoteBackend {
   Future<RemoteFileInfo?> info() async {
     final token = await getAccessToken();
     try {
-      final res = await _client.get(
-        _itemUri(),
-        headers: _auth(token),
-      );
+      final res = await _client
+          .get(_itemUri(), headers: _auth(token))
+          .timeout(const Duration(seconds: 30));
       if (res.statusCode == 404) return null;
       if (res.statusCode == 401) {
         throw RemoteSyncException('OneDrive 登录已失效，请重新登录');

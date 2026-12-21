@@ -192,7 +192,8 @@ class OneDriveAuth {
     if (clientId.trim().isEmpty) {
       throw RemoteSyncException('请先填写 Azure 应用（客户端）ID');
     }
-    final res = await _client.post(
+    final res = await _client
+        .post(
       _tokenUri(tenant),
       body: {
         'grant_type': 'authorization_code',
@@ -202,7 +203,7 @@ class OneDriveAuth {
         'code_verifier': codeVerifier,
         'scope': scope,
       },
-    );
+    ).timeout(const Duration(seconds: 30));
     final json = _decode(res);
     if (res.statusCode >= 200 && res.statusCode < 300) {
       return _tokensFrom(json);
@@ -221,10 +222,11 @@ class OneDriveAuth {
         '请先填写 Azure 应用（客户端）ID。可在 Azure 门户注册应用，启用“允许公共客户端流”。',
       );
     }
-    final res = await _client.post(
+    final res = await _client
+        .post(
       _deviceCodeUri(tenant),
       body: {'client_id': clientId.trim(), 'scope': scope},
-    );
+    ).timeout(const Duration(seconds: 30));
     final json = _decode(res);
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw RemoteSyncException(
@@ -253,14 +255,15 @@ class OneDriveAuth {
     while (DateTime.now().isBefore(deadline)) {
       await Future<void>.delayed(Duration(seconds: interval));
       if (await isCancelled()) throw OneDriveCancelled();
-      final res = await _client.post(
+      final res = await _client
+        .post(
         _tokenUri(tenant),
         body: {
           'grant_type': 'urn:ietf:params:oauth:grant-type:device_code',
           'client_id': clientId.trim(),
           'device_code': info.deviceCode,
         },
-      );
+      ).timeout(const Duration(seconds: 30));
       final json = _decode(res);
       if (res.statusCode >= 200 && res.statusCode < 300) {
         return _tokensFrom(json);
@@ -289,7 +292,8 @@ class OneDriveAuth {
     required String tenant,
     required String refreshToken,
   }) async {
-    final res = await _client.post(
+    final res = await _client
+        .post(
       _tokenUri(tenant),
       body: {
         'grant_type': 'refresh_token',
@@ -297,7 +301,7 @@ class OneDriveAuth {
         'refresh_token': refreshToken,
         'scope': scope,
       },
-    );
+    ).timeout(const Duration(seconds: 30));
     final json = _decode(res);
     if (res.statusCode >= 200 && res.statusCode < 300) {
       return _tokensFrom(json, fallbackRefresh: refreshToken);
