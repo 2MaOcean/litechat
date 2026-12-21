@@ -1495,7 +1495,16 @@ class ChatController extends ChangeNotifier {
           await reloadFromDisk(keepActiveConversation: true);
           await syncService.saveBaseline(merged);
           final pack = await SyncPack.encode(merged, password);
-          await client.upload(pack);
+          // 原连接在抛出冲突时已关闭，这里重新连接主机完成推送。
+          final uploader = LanSyncClient(
+            baseUrl: hostUrl,
+            pairingCode: pairingCode,
+          );
+          try {
+            await uploader.upload(pack);
+          } finally {
+            uploader.close();
+          }
           notifyListeners();
           return '已按选择合并并推送回主机';
         }, isLan: true);
