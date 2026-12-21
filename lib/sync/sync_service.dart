@@ -300,8 +300,11 @@ class SyncService {
       final b = remoteById[id];
       if (b == null) continue;
       final base = baseline[id];
-      final localChanged = base == null ? true : a.updatedAt > base;
-      final remoteChanged = base == null ? true : b.updatedAt > base;
+      // 没有基线（例如首次同步）时无法判断谁改过，按普通合并（新者胜出），
+      // 不误报冲突。成功同步后会记录基线，之后的双方修改才会触发冲突。
+      if (base == null) continue;
+      final localChanged = a.updatedAt > base;
+      final remoteChanged = b.updatedAt > base;
       if (!localChanged || !remoteChanged) continue;
       final localHash = _conversationHash(a);
       final remoteHash = _conversationHash(b);

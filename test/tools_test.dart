@@ -534,4 +534,23 @@ void main() {
       expect(out.text, contains('无法生成 AI 摘要'));
     });
   });
+
+  group('File tombstones', () {
+    test('recreating a deleted file moves updatedAt past the tombstone', () async {
+      final data = sampleData();
+      final r = registryFor(data);
+      await r.execute('write_file', jsonEncode({'path': 'again.md', 'content': 'v1'}));
+      await r.execute('delete_file', jsonEncode({'path': 'again.md'}));
+      final tomb = data.tombstones.files['again.md'];
+      expect(tomb, isNotNull);
+      final created = await r.execute(
+        'write_file',
+        jsonEncode({'path': 'again.md', 'content': 'v2'}),
+      );
+      expect(created.changed, isTrue);
+      final file = data.fileByPath('again.md');
+      expect(file, isNotNull);
+      expect(file!.updatedAt, greaterThan(tomb!));
+    });
+  });
 }

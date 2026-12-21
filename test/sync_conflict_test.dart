@@ -109,6 +109,26 @@ void main() {
     await dir.delete(recursive: true);
   });
 
+  test('no conflict without baseline (first sync)', () async {
+    final dir = await Directory.systemTemp.createTemp('lc_first_sync');
+    final secrets = MemorySecrets(dir);
+    final local = makeData();
+    final remote = makeData();
+    local.conversations.first.updatedAt = 500;
+    remote.conversations.first.updatedAt = 400;
+    remote.conversations.first.title = '远程标题';
+    final custom = _TestableSyncService(
+      local: local,
+      remote: remote,
+      secrets: secrets,
+      password: 'secret-pass',
+    );
+    final result = await custom.run();
+    expect(result, isNotNull);
+    expect(custom.lastConflicts, isEmpty);
+    await dir.delete(recursive: true);
+  });
+
   test('no conflict when only one side changed', () async {
     final dir = await Directory.systemTemp.createTemp('lc_no_conflict');
     final secrets = MemorySecrets(dir);
