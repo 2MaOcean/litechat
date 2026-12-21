@@ -241,21 +241,23 @@ class MergeEngine {
       }
       // 保留较新的元数据，合并消息树
       final choice = choices[id];
+      // 用户作出选择后，把胜出的一方的 updatedAt 提升到现在，这样另一端
+      // 同步时只有“远程变新”这一侧改动，不会再次弹出同一个冲突。
       if (choice == 'useLocal') {
-        out.add(a.clone());
+        out.add(a.clone()..updatedAt = nowMs());
         continue;
       }
       if (choice == 'useRemote') {
-        out.add(b.clone());
+        out.add(b.clone()..updatedAt = nowMs());
         continue;
       }
       if (choice == 'fork') {
         // 本地保留原 id，远程复制为一条新对话，两边都不丢。
-        out.add(a.clone());
+        out.add(a.clone()..updatedAt = nowMs());
         final remoteCopy = b.clone()
           ..id = newId()
           ..title = '${b.title}（远程分支）'
-          ..updatedAt = _max(b.updatedAt, a.updatedAt)
+          ..updatedAt = nowMs()
           ..createdAt = nowMs();
         out.add(remoteCopy);
         continue;
