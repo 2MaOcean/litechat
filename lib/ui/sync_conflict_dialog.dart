@@ -66,7 +66,12 @@ Future<void> showSyncConflictDialog(
       },
     ),
   );
-  if (applied != true || !context.mounted) return;
+  if (applied != true) {
+    // 稍后处理：清除待处理冲突，避免返回主页后反复弹窗；下次同步会重新检测。
+    controller.pendingSyncConflict = null;
+    return;
+  }
+  if (!context.mounted) return;
   final result = await controller.resolveSyncConflicts(choices);
   if (!context.mounted) return;
   if (result != null) {
