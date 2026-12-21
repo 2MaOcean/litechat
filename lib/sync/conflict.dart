@@ -40,9 +40,12 @@ class ConversationConflict {
 
 /// 同步时发现需要用户决定的冲突。resolve 用用户选择继续完成同步。
 class SyncConflictException implements Exception {
-  SyncConflictException(this.conflicts, this.resolve);
+  SyncConflictException(this.conflicts, this.resolve, {this.isLan = false});
 
   final List<ConversationConflict> conflicts;
+
+  /// 是否来自局域网同步（解决方式不同：走 resolve 推回主机）。
+  final bool isLan;
 
   /// 传入“对话 id → 选择”，继续完成同步并返回结果。
   final Future<Object?> Function(Map<String, SyncConflictChoice> choices) resolve;

@@ -62,6 +62,9 @@ class ChatController extends ChangeNotifier {
   /// 同步时发现的冲突（界面弹出选择后调用 resolveSyncConflicts）。
   SyncConflictException? pendingSyncConflict;
 
+  /// 最近一次局域网同步/冲突解决的结果文字（供对话框显示）。
+  String? lastSyncMessage;
+
   /// 局域网同步主机。
   LanSyncServer? _lanServer;
   LanSyncStatus? lanStatus;
@@ -132,6 +135,14 @@ class ChatController extends ChangeNotifier {
     pendingSyncConflict = null;
     if (pending == null) return null;
     try {
+      if (pending.isLan) {
+        // 局域网冲突：走原 resolve（合并后推回主机），不是云同步。
+        final result = await pending.resolve(choices);
+        pendingSyncConflict = null;
+        if (result is String) lastSyncMessage = result;
+        notifyListeners();
+        return result is SyncResult ? result : null;
+      }
       final password = await syncService.getSyncPassword() ?? '';
       final result = await syncNow(
         password,
@@ -1478,7 +1489,7 @@ class ChatController extends ChangeNotifier {
           await client.upload(pack);
           notifyListeners();
           return '已按选择合并并推送回主机';
-        });
+        }, isLan: true);
         notifyListeners();
         throw pendingSyncConflict!;
       }

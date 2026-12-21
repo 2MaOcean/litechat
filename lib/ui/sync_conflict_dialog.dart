@@ -78,6 +78,12 @@ Future<void> showSyncConflictDialog(
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       SnackBar(content: Text(result.describe())),
     );
+  } else if (controller.lastSyncMessage != null) {
+    // 局域网冲突解决后返回的是文字结果。
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(controller.lastSyncMessage!)),
+    );
+    controller.lastSyncMessage = null;
   } else if (controller.errorMessage != null) {
     ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       SnackBar(content: Text(controller.errorMessage!)),
