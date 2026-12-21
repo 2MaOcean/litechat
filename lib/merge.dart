@@ -191,6 +191,11 @@ class MergeEngine {
       consider(p);
     }
     out.providers = providers.values.toList();
+    // 局域网主机开关和地址是本机状态：不同步到其他设备，否则另一台设备会
+    // 在启动时自动开主机。这里只保留本地（a）的值。
+    out.lanSyncEnabled = a.lanSyncEnabled;
+    out.lanServerUrl = a.lanServerUrl;
+    out.lanSyncPort = a.lanSyncPort;
     // 设备相关的连接配置若新版本为空，沿用旧值，避免丢失
     final older = b.updatedAt > a.updatedAt ? a : b;
     if (out.oneDriveClientId.isEmpty) out.oneDriveClientId = older.oneDriveClientId;

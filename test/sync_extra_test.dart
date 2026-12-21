@@ -68,6 +68,43 @@ void main() {
     });
   });
 
+  group('Device-local settings', () {
+    test('LAN server switch and address do not leak from remote', () {
+      final local = AppDataWithTwo();
+      local.settings
+        ..updatedAt = 100
+        ..lanSyncEnabled = true
+        ..lanSyncPort = 17546
+        ..lanServerUrl = '192.168.1.5:17546';
+      final remote = AppDataWithTwo();
+      remote.settings
+        ..updatedAt = 200
+        ..lanSyncEnabled = false
+        ..lanSyncPort = 12345
+        ..lanServerUrl = '10.0.0.8:12345';
+      final merged = MergeEngine.merge(local, remote);
+      expect(merged.settings.lanSyncEnabled, isTrue);
+      expect(merged.settings.lanSyncPort, 17546);
+      expect(merged.settings.lanServerUrl, '192.168.1.5:17546');
+    });
+
+    test('image provider settings still follow the newer side', () {
+      final local = AppDataWithTwo();
+      local.settings
+        ..updatedAt = 100
+        ..imageProvider = 'gemini'
+        ..imageModel = 'old-model';
+      final remote = AppDataWithTwo();
+      remote.settings
+        ..updatedAt = 200
+        ..imageProvider = 'openai'
+        ..imageModel = 'gpt-image-1';
+      final merged = MergeEngine.merge(local, remote);
+      expect(merged.settings.imageProvider, 'openai');
+      expect(merged.settings.imageModel, 'gpt-image-1');
+    });
+  });
+
   group('ImageGenerator', () {
     test('Gemini parses inlineData image', () async {
       Uint8List? bytes;
