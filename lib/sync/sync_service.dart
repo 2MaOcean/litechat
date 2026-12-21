@@ -346,6 +346,19 @@ class SyncService {
   bool remoteBinaryMissing(Uint8List? bytes) => bytes == null;
 
   bool _dataEquivalent(AppData a, AppData b) {
-    return jsonEncode(a.toJsonForCompare()) == jsonEncode(b.toJsonForCompare());
+    return jsonEncode(_comparable(a)) == jsonEncode(_comparable(b));
+  }
+
+  /// 比较是否“需要上传”时，忽略仅属于本机、不随同步传播的设置字段，
+  /// 否则两台设备这些值不同会导致每轮同步都判定有变化、反复上传。
+  static Map<String, dynamic> _comparable(AppData data) {
+    final json = data.toJsonForCompare();
+    final settings = json['settings'];
+    if (settings is Map) {
+      settings.remove('lanSyncEnabled');
+      settings.remove('lanSyncPort');
+      settings.remove('lanServerUrl');
+    }
+    return json;
   }
 }
