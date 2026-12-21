@@ -966,6 +966,7 @@ class _SendToConversationPage extends StatelessWidget {
               subtitle: Text('${c.messages.length} 条消息'),
               onTap: () async {
                 await controller.queueAttachmentForConversation(c.id, attachment);
+                controller.selectConversation(c.id);
                 if (context.mounted) {
                   Navigator.pop(context);
                   showToast(context, '已加入「${c.title}」的输入框');

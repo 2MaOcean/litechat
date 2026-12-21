@@ -57,6 +57,17 @@ class _ChatPageState extends State<ChatPage> {
       _voiceController = controller;
       controller.addListener(_onVoiceControllerChanged);
     }
+    // 对话切换后（或新打开页面时）取一次工作区排队的附件；否则要等下一次
+    // controller 通知才会出现在输入框。
+    final conv = widget.conversation;
+    if (conv != null) {
+      final queued = controller.takeQueuedAttachments(conv.id);
+      if (queued.isNotEmpty) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() => _pending.addAll(queued));
+        });
+      }
+    }
   }
 
   void _onVoiceControllerChanged() {
