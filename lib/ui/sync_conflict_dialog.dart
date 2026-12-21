@@ -67,8 +67,10 @@ Future<void> showSyncConflictDialog(
     ),
   );
   if (applied != true) {
-    // 稍后处理：清除待处理冲突，避免返回主页后反复弹窗；下次同步会重新检测。
+    // 稍后处理：清除待处理冲突，并让后台自动同步暂时不再反复弹窗；
+    // 用户手动同步时仍会重新检测。
     controller.pendingSyncConflict = null;
+    controller.suppressAutoConflictDialog = true;
     return;
   }
   if (!context.mounted) return;

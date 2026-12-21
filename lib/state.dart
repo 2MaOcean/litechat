@@ -65,6 +65,10 @@ class ChatController extends ChangeNotifier {
   /// 最近一次局域网同步/冲突解决的结果文字（供对话框显示）。
   String? lastSyncMessage;
 
+  /// 用户在冲突弹窗里选“稍后处理”后，后台自动同步不再反复弹窗，
+  /// 直到用户手动执行一次同步。
+  bool suppressAutoConflictDialog = false;
+
   /// 局域网同步主机。
   LanSyncServer? _lanServer;
   LanSyncStatus? lanStatus;
@@ -1163,8 +1167,13 @@ class ChatController extends ChangeNotifier {
       if (!silent) notifyListeners();
       return result;
     } on SyncConflictException catch (e) {
-      pendingSyncConflict = e;
-      if (!silent) notifyListeners();
+      if (!silent) {
+        suppressAutoConflictDialog = false;
+        pendingSyncConflict = e;
+        notifyListeners();
+      } else if (!suppressAutoConflictDialog) {
+        pendingSyncConflict = e;
+      }
       rethrow;
     } finally {
       _syncingNow = false;
