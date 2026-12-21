@@ -428,6 +428,23 @@ void _controllerTests() {
       expect(controller.data.tombstones.files['dir:docs/sub'], isNotNull);
     });
 
+    test('rename workspace file keeps binary data and writes tombstones', () async {
+      final controller = await _controllerFor();
+      final file = WorkspaceFile(
+        path: 'pics/cat.png',
+        dataBase64: base64Encode([1, 2, 3]),
+        mime: 'image/png',
+      );
+      await controller.saveWorkspaceFile(file);
+      await controller.renameWorkspaceFile(file, 'dog.png');
+      expect(controller.data.fileByPath('pics/cat.png'), isNull);
+      final moved = controller.data.fileByPath('pics/dog.png');
+      expect(moved, isNotNull);
+      expect(moved!.isImage, isTrue);
+      expect(base64Decode(moved.dataBase64), [1, 2, 3]);
+      expect(controller.data.tombstones.files['pics/cat.png'], isNotNull);
+    });
+
     test('queued attachments are handed to the conversation once', () async {
       final controller = await _controllerFor();
       final a = MessageAttachment(

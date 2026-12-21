@@ -154,6 +154,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
           _FileCard(
             file: file,
             onTap: () => _openFile(controller, file),
+            onRename: () => _renameFile(controller, file),
             onDelete: () => _deleteFile(controller, file),
             onExport: () => _exportFile(file),
             onSend: () => _sendToConversation(file),
@@ -550,6 +551,26 @@ class _WorkspacePageState extends State<WorkspacePage> {
     }
   }
 
+  Future<void> _renameFile(
+    ChatController controller,
+    WorkspaceFile file,
+  ) async {
+    final name = await textInputDialog(
+      context,
+      title: '重命名文件',
+      initial: file.path.split('/').last,
+      requiredField: true,
+      confirmText: '重命名',
+    );
+    if (name == null || !mounted) return;
+    try {
+      await controller.renameWorkspaceFile(file, name);
+      if (mounted) showToast(context, '已重命名');
+    } catch (e) {
+      if (mounted) showToast(context, '$e', error: true);
+    }
+  }
+
   Future<void> _deleteFile(
     ChatController controller,
     WorkspaceFile file,
@@ -699,12 +720,14 @@ class _FileCard extends StatelessWidget {
   const _FileCard({
     required this.file,
     required this.onTap,
+    required this.onRename,
     required this.onDelete,
     required this.onExport,
     required this.onSend,
   });
   final WorkspaceFile file;
   final VoidCallback onTap;
+  final VoidCallback onRename;
   final VoidCallback onDelete;
   final VoidCallback onExport;
   final VoidCallback onSend;
@@ -797,11 +820,13 @@ class _FileCard extends StatelessWidget {
                 onSelected: (v) {
                   if (v == 'edit') onTap();
                   if (v == 'send') onSend();
+                  if (v == 'rename') onRename();
                   if (v == 'delete') onDelete();
                   if (v == 'export') onExport();
                 },
                 itemBuilder: (_) => const [
                   PopupMenuItem(value: 'send', child: Text('发送到对话')),
+                  PopupMenuItem(value: 'rename', child: Text('重命名')),
                   PopupMenuItem(value: 'export', child: Text('导出')),
                   PopupMenuItem(value: 'delete', child: Text('删除')),
                 ],

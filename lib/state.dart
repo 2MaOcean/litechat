@@ -1128,6 +1128,34 @@ class ChatController extends ChangeNotifier {
     return list ?? const <MessageAttachment>[];
   }
 
+  /// 重命名工作区中的单个文件（保持目录不变或提供完整新路径）。
+  Future<void> renameWorkspaceFile(WorkspaceFile file, String newName) async {
+    final clean = newName.trim();
+    if (clean.isEmpty) return;
+    if (clean.contains('/') || clean.contains('\\')) {
+      throw Exception('名称不能包含目录分隔符');
+    }
+    final idx = file.path.lastIndexOf('/');
+    final parent = idx > 0 ? file.path.substring(0, idx) : '';
+    final target = AppData.normalizePath(
+      parent.isEmpty ? clean : '$parent/$clean',
+    );
+    if (target == file.path) return;
+    if (data.fileByPath(target) != null) {
+      throw Exception('已存在同名文件：$target');
+    }
+    final oldPath = file.path;
+    final now = nowMs();
+    final deletedAt = data.tombstones.files[target] ?? 0;
+    data.files.remove(file);
+    data.tombstones.markDeleted('files', oldPath, now);
+    file.path = target;
+    file.updatedAt = now > deletedAt ? now : deletedAt + 1;
+    data.files.add(file);
+    _addParents(target);
+    await saveWorkspaceMeta();
+  }
+
   /// 新增工作区文件夹（含所有上级路径）。
   Future<void> createWorkspaceFolder(String path) async {
     final norm = AppData.normalizePath(path);
