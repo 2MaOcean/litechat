@@ -968,8 +968,9 @@ class _SendToConversationPage extends StatelessWidget {
                 await controller.queueAttachmentForConversation(c.id, attachment);
                 controller.selectConversation(c.id);
                 if (context.mounted) {
-                  Navigator.pop(context);
                   showToast(context, '已加入「${c.title}」的输入框');
+                  // 直接回到聊天页面，附件已在输入框中。
+                  Navigator.of(context).popUntil((route) => route.isFirst);
                 }
               },
             ),
