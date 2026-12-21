@@ -85,6 +85,25 @@ class VoiceService {
     _recordStartedAt = DateTime.now();
   }
 
+  /// 保存一段录音到工作区使用的长期目录，返回文件路径。
+  /// 不传 [sourcePath] 时把当前正在录制的文件移走（用于“保存到工作区”）。
+  Future<String?> saveRecordingToDirectory({
+    required String directory,
+    String? sourcePath,
+    String fileName = '',
+  }) async {
+    final src = sourcePath ?? _recordPath;
+    if (src == null || !await File(src).exists()) return null;
+    final dir = Directory(directory);
+    await dir.create(recursive: true);
+    final name = fileName.isEmpty
+        ? 'recording-${DateTime.now().millisecondsSinceEpoch}.wav'
+        : fileName;
+    final target = p.join(dir.path, name);
+    await File(src).copy(target);
+    return target;
+  }
+
   int get recordSeconds {
     final started = _recordStartedAt;
     if (started == null) return 0;

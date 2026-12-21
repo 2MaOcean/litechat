@@ -17,6 +17,7 @@ import '../state.dart';
 import '../voice.dart';
 import 'chat_settings_sheet.dart';
 import 'common.dart';
+import 'workspace_page.dart';
 import 'home_page.dart';
 import 'markdown_view.dart';
 
@@ -62,6 +63,10 @@ class _ChatPageState extends State<ChatPage> {
     if (controller == null || !mounted) return;
     final conv = widget.conversation;
     if (conv == null) return;
+    final queued = controller.takeQueuedAttachments(conv.id);
+    if (queued.isNotEmpty && mounted) {
+      setState(() => _pending.addAll(queued));
+    }
     final generating = controller.isGenerating(conv.id);
     if (generating) {
       _wasGenerating = true;
@@ -123,22 +128,40 @@ class _ChatPageState extends State<ChatPage> {
           children: [
             ListTile(
               leading: const Icon(Icons.image_outlined),
-              title: const Text('图片'),
+              title: const Text('从相册选图片'),
               subtitle: const Text('JPG / PNG / WebP，发送给支持视觉的模型'),
               onTap: () => Navigator.pop(ctx, 'image'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('现场拍照'),
+              subtitle: const Text('打开相机拍摄一张照片并发送'),
+              onTap: () => Navigator.pop(ctx, 'camera'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.videocam_outlined),
+              title: const Text('从相册选视频'),
+              subtitle: const Text('模型通常不能直接解析视频画面，会作为附件说明发送'),
+              onTap: () => Navigator.pop(ctx, 'video'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.video_camera_back_outlined),
+              title: const Text('现场拍视频'),
+              subtitle: const Text('打开相机录制（最长 15 秒），作为视频附件发送'),
+              onTap: () => Navigator.pop(ctx, 'cameraVideo'),
             ),
             if (!isOpenAiSubscription)
               ListTile(
                 leading: const Icon(Icons.audiotrack_rounded),
-                title: const Text('音频'),
-                subtitle: const Text('WAV / MP3 等，发送给支持音频的模型'),
+                title: const Text('音频 / 任意文件'),
+                subtitle: const Text('WAV / MP3 等，或选择其他文件作为附件'),
                 onTap: () => Navigator.pop(ctx, 'audio'),
               ),
             ListTile(
-              leading: const Icon(Icons.videocam_outlined),
-              title: const Text('视频'),
-              subtitle: const Text('当前接口不能直接解析视频，会作为附件说明发送'),
-              onTap: () => Navigator.pop(ctx, 'video'),
+              leading: const Icon(Icons.notes_rounded),
+              title: const Text('文本文件'),
+              subtitle: const Text('txt / log / 无扩展名等，内容会直接给模型阅读'),
+              onTap: () => Navigator.pop(ctx, 'text'),
             ),
           ],
         ),
@@ -148,10 +171,16 @@ class _ChatPageState extends State<ChatPage> {
     switch (choice) {
       case 'image':
         await _addAttachment(_picker.pickImage);
+      case 'camera':
+        await _addAttachment(_picker.takePhoto);
       case 'audio':
         await _addAttachment(_picker.pickAudioOrFile);
       case 'video':
         await _addAttachment(_picker.pickVideo);
+      case 'cameraVideo':
+        await _addAttachment(_picker.recordVideo);
+      case 'text':
+        await _addAttachment(_picker.pickTextFile);
     }
   }
 
@@ -485,6 +514,15 @@ class _ChatPageState extends State<ChatPage> {
                 ),
               ),
               PopupMenuItem(
+                value: 'workspace',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.folder_copy_outlined, size: 20),
+                  title: const Text('工作区'),
+                ),
+              ),
+              PopupMenuItem(
                 value: 'export',
                 child: ListTile(
                   dense: true,
@@ -692,6 +730,15 @@ class _ChatPageState extends State<ChatPage> {
         final copy = await controller.duplicateConversation(conv);
         if (copy != null && mounted) {
           showToast(context, '已创建副本「${copy.title}」');
+        }
+        break;
+      case 'workspace':
+        if (mounted) {
+          await Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => const WorkspacePage(),
+            ),
+          );
         }
         break;
       case 'export':
@@ -1409,6 +1456,18 @@ class _ToolResultCard extends StatelessWidget {
                         : message.content,
                     style: theme.textTheme.bodySmall?.copyWith(height: 1.45),
                   ),
+                  if (message.attachments.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final a in message.attachments)
+                            _AttachmentTile(attachment: a),
+                        ],
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -1634,7 +1693,11 @@ class _ComposerState extends State<_Composer> {
                                 ? Icons.image_outlined
                                 : a.isAudio
                                 ? Icons.audiotrack_rounded
-                                : Icons.videocam_outlined,
+                                : a.isVideo
+                                ? Icons.videocam_outlined
+                                : a.isTextFile
+                                ? Icons.notes_rounded
+                                : Icons.insert_drive_file_outlined,
                             size: 16,
                           ),
                           label: Text(
@@ -1684,7 +1747,7 @@ class _ComposerState extends State<_Composer> {
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
                 IconButton(
-                  tooltip: '添加图片 / 音频 / 视频',
+                  tooltip: '添加附件：相册 / 拍照 / 视频 / 音频 / 文本文件',
                   icon: const Icon(Icons.attach_file_rounded),
                   onPressed: widget.generating ? null : widget.onAttach,
                 ),

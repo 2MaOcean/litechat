@@ -62,6 +62,7 @@ class _ImageSettingsPageState extends State<ImageSettingsPage> {
     c.data.settings.imageBaseUrl = _baseUrl.text.trim();
     c.data.settings.imageModel = _model.text.trim();
     await c.saveSettings();
+    await c.refreshImageAvailability();
     if (!mounted) return;
     setState(() => _saving = false);
     showToast(context, '已保存生图设置');

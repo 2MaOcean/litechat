@@ -4,6 +4,8 @@
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>用于语音输入、录音以及语音识别</string>
+	<key>NSCameraUsageDescription</key>
+	<string>用于拍摄照片和视频并发送给模型</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>用于把语音转换成文字</string>
 	<key>NSPhotoLibraryUsageDescription</key>

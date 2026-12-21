@@ -25,8 +25,18 @@
 - 也可在「设置 → 长期记忆」中手动增删改
 - 可在对话设置中关闭记忆
 
+### 工作区（文件空间，随同步）
+- 工作区是一个小型文件空间，保存在 `files.json` 并随 .lcpk 同步包一起加密同步：**文本文件 200KB 上限；图片 / 音频 / 视频 / PDF 等二进制文件 ≤10MB 一同同步**
+- 入口：「设置 → 工作区文件」，或对话菜单 →「工作区」
+- 支持文件夹：新建、进入、重命名（连同其中所有文件）、递归删除；支持面包屑导航
+- 上传任何 ≤10MB 的文件（自动识别文本 / 图片 / 音频 / 视频 / 二进制）；文本（txt / log / 无扩展名 / md / json 等）直接作为可编辑文本保存，其余保存为 base64 二进制
+- 「+」菜单：新建文本文件、新建文件夹、上传文件、拍照上传、拍摄视频、录音保存到工作区
+- 文件可导出、可「发送到对话」（作为附件加入所选对话的输入框）；图片直接预览，音频 / 视频在聊天里以附件卡片显示
+- 同一个对话可用的工具可以用工作区文件做长期资料；工作区文件太多时注意同步包体积
+
 ### 文件与目录工具（不是完整 Agent）
 - 工作区是 `files.json` 中的文本文件（上限 200KB）和目录（`folders`），可在「设置 → 工作区文件」查看、编辑、导出
+- 二进制文件（图片 / 音频 / 视频 / PDF 等，≤10MB）也能保存并在工作区展示；有「show-file」工具让模型在聊天中把工作区文件作为附件展示给用户；二进制文件不能被文本工具覆盖
 - 目录工具：`ls-file`（列目录，支持非递归/限制数量）、`add-file`（新建文件夹或文件）、`move-file`（移动文件或整个文件夹）、`rename-file`（重命名文件或文件夹）、`search-file`（按名称或内容搜索，显示行号）、`delete_file`（删除文件；删除文件夹会递归删除）
 - 读写工具：`read_file`（支持 `start_line` / `count` 按行读取、`numbered` 行号）、`write_file`（创建或覆盖），旧别名 `list_files` 仍然可用
 - 文字编辑：`edit-file`，支持 `replace` / `replace_all`（查找替换）、`append` / `prepend`（追加/前插）、`insert_after`（按行插入）、`delete_range` / `replace_range`（按行删除或替换）
@@ -36,19 +46,22 @@
 
 ### 生图（Gemini / OpenAI 兼容）
 - 输入框的图片按钮或 `/生图 描述` 可调用生图接口，生成的图片保存到当前对话（图片附件），随对话加密同步
+- 配置好生图 Key 后，AI 还有 `generate-image` 工具（生成图片并保存到工作区 `generated/`，在聊天中展示），对话里可以自然地说“帮我画一张…”
 - 支持 Gemini 原生 `generateContent`（默认 `gemini-2.5-flash-image`，Nano Banana）与 OpenAI 兼容 `images/generations`（`b64_json` 或图片 URL）
 - 对话里已有图片时，Gemini 接口会把最近一张作为参考图一起发送（图生图）
 - 生图 Key 与接口配置在「设置 → 生图」中填写；Key 保存在系统安全存储，不进同步包
 
 ### 常用聊天功能
 - 侧栏可搜索对话标题与消息内容
-- 对话菜单可「复制对话」（包含全部消息与分支），也可导出 Markdown（有图片时打包为 ZIP）
+- 对话菜单可「复制对话」（包含全部消息与分支）、打开工作区、导出 Markdown（有图片时打包为 ZIP）
 - 助手消息有朗读、复制、重新生成；用户消息可编辑重发、删除并保留分支
-- 输入区支持图片 / 音频 / 视频附件、语音听写、录音、生图快捷按钮
+- 输入区附件菜单：从相册选图片、**现场拍照**、从相册选视频、**现场拍视频（最长 15 秒）**、音频 / 任意文件、**文本文件（txt / log / 无扩展名等）**、语音听写、录音、生图快捷按钮
+- 上传的文本文件内容会直接放进上下文供模型阅读（超长截断），不需要模型调用工具
+- `current-time` 工具提供当前日期时间；工作区 `show-file` 工具可把文件发到聊天里展示
 
 ### 多模态与语音
-- 消息支持附件（图片 / 音频 / 视频）：图片会以多模态输入发送给支持视觉的模型（OpenAI 兼容 image_url、Claude 原生 image、ChatGPT 订阅 Responses input_image）；音频在 OpenAI 兼容接口以 input_audio 发送；当前接口不能直接解析的音频 / 视频 / 文件会以文字说明告知模型
-- 附件以 base64 内联保存在对话 JSON 中（随对话加密同步），单个上限 6MB，建议只发必要的图片
+- 消息支持附件（图片 / 音频 / 视频 / 文本文件）：图片会以多模态输入发送给支持视觉的模型（OpenAI 兼容 image_url、Claude 原生 image、ChatGPT 订阅 Responses input_image）；音频在 OpenAI 兼容接口以 input_audio 发送；当前接口不能直接解析的音频 / 视频 / 文件会以文字说明告知模型
+- 附件以 base64 内联保存在对话 JSON 中（随对话加密同步），图片 / 音频 / 文本单个上限 6MB，视频上限 24MB，建议只发必要的媒体
 - 语音输入：按钮使用系统语音识别（Android / iOS / macOS），听写文字可自动发送或仅填入输入框
 - 录音：另一个按钮用麦克风录成 WAV 作为音频附件发送（需要系统语音识别之外的 "录音并作为附件" 用法时使用）
 - 朗读：助手消息上的喇叭按钮用系统 TTS 朗读；设置里可开启「自动朗读回复」
@@ -160,7 +173,7 @@ lib/
   state.dart             ChatController：会话、分支、生成、工具循环、同步、导入导出
   api_client.dart        OpenAI 兼容流式客户端（SSE / 非流式 / 工具调用 / 推理内容）
   prompt.dart            系统提示词拼接与 API messages 构造
-  tools.dart             记忆 + 工作区文件/目录/文字编辑 + 联网工具
+  tools.dart             记忆 + 工作区文件/目录/文字编辑 + 生图 / 展示文件 / 时间 + 联网工具
   anysearch.dart         AnySearch API 客户端（匿名 / 账号）
   image_gen.dart         生图客户端（Gemini / OpenAI 兼容）
   sync/conflict.dart     同步冲突模型与三种处理策略
@@ -168,7 +181,8 @@ lib/
   anthropic_client.dart  Claude 原生 Messages API 流式客户端（思考、工具、视觉）
   responses_client.dart  ChatGPT 订阅 Responses API 流式客户端
   subscription_auth.dart OpenAI / Claude 订阅 OAuth（PKCE、刷新、回调）
-  attachments.dart       图片 / 音频 / 视频附件选择与上限
+  attachments.dart       图片 / 音频 / 视频 / 文本附件选择、拍照与上限
+  workspace_files.dart   工作区二进制文件识别、10MB 上限与 MIME
   voice.dart             语音识别、录音与朗读
   config.dart            内置 OneDrive 应用配置（--dart-define 注入）
   merge.dart             同步合并逻辑（更新取新 + tombstones）
@@ -187,7 +201,7 @@ lib/
     providers_page.dart  服务商管理
     personas_page.dart   人设管理
     memory_page.dart     记忆管理
-    workspace_page.dart  工作区文件
+    workspace_page.dart  工作区（文件夹、上传、拍照录像录音、发送到对话）
     sync_page.dart       同步配置与导入导出
     onedrive_login_page.dart  应用内 Microsoft 网页登录（WebView）
     settings_page.dart   设置主页
@@ -203,14 +217,15 @@ lib/
 flutter test
 ```
 
-覆盖：同步包加解密与格式、合并逻辑（分支合并、删除标记、API Key 保留、顺序无关比较）、同步冲突检测与三种处理方式、局域网同步服务端/客户端、系统提示词拼接（全局 / 临时人设）、消息树分支、记忆与文件工具、目录/移动/重命名/搜索/编辑工具、AnySearch 匿名与账号请求、402/401 错误提示、Bing 与直接抓取回退、AI 搜索摘要引用、多模态消息构造、上下文压缩提示词、Claude / OpenAI 订阅 OAuth 与令牌解析、Anthropic 流式思考/工具解析、Responses 输入转换、Gemini / OpenAI 兼容生图响应解析与错误处理。
+覆盖：同步包加解密与格式、合并逻辑（分支合并、删除标记、API Key 保留、顺序无关比较）、同步冲突检测与三种处理方式、局域网同步服务端/客户端、系统提示词拼接（全局 / 临时人设）、消息树分支、记忆与文件工具、目录/移动/重命名/搜索/编辑工具、AnySearch 匿名与账号请求、402/401 错误提示、Bing 与直接抓取回退、AI 搜索摘要引用、多模态消息构造、上下文压缩提示词、Claude / OpenAI 订阅 OAuth 与令牌解析、Anthropic 流式思考/工具解析、Responses 输入转换、Gemini / OpenAI 兼容生图响应解析与错误处理、工作区文本/二进制文件与 10MB 限制、文本附件进入上下文、工作区文件夹增删改名与附件队列、show-file / current-time / generate-image 工具。
 
 ## 已知限制
 
 - iOS 未签名 IPA 需自签；没有 Apple 开发者证书无法直接安装
 - 项目不包含 Web 版本（file_picker 的 Web 文件保存与本地存储实现差异较大）
 - 同步密码忘记后无法解密云端同步包；删除删除标记不提供回收站
-- 文件工具只读写工作区内的文本文件/目录，不会访问真实文件系统
+- 文件工具只读写工作区内的文本文件/目录，不会访问真实文件系统；二进制文件（图片/音频/视频/PDF ≤10MB）可上传并同步，但不能被文本工具读写
+- 拍照 / 拍视频需要系统相机权限，录音需要麦克风权限；桌面 Linux 上相机和视频取景取决于平台实现
 - 网页工具受网络环境影响；AnySearch 匿名额度按 IP 共享，用完后需要填写 API Key 或等每日重置
 - 联网工具现在有单次请求超时、取消与并发抓取，卡住时可点停止或等待 90 秒上限返回错误
 - 生图需要提供相应接口的 API Key；免费额度、模型名称与可用地区以服务商为准

@@ -6,7 +6,9 @@ import 'package:xml/xml.dart' as xml;
 
 import 'anysearch.dart';
 import 'data.dart';
+import 'image_gen.dart';
 import 'models.dart';
+import 'workspace_files.dart';
 
 class ToolException implements Exception {
   ToolException(this.message);
@@ -22,6 +24,8 @@ class ToolRegistry {
     this.data, {
     this.anySearch,
     this.aiComplete,
+    this.generateImage,
+    this.generateImagePath = '',
     http.Client? httpClient,
   }) : _http = httpClient ?? http.Client();
 
@@ -32,6 +36,12 @@ class ToolRegistry {
 
   /// AI 搜索时用当前对话模型做摘要：传入提示词，返回模型回答。
   final Future<String> Function(String prompt)? aiComplete;
+
+  /// 生图回调：传入提示词，返回生成好的图片。为空表示未配置生图。
+  final Future<GeneratedImage> Function(String prompt)? generateImage;
+
+  /// 生图保存到工作区的目录（为空表示根目录或 generated）。
+  final String generateImagePath;
 
   final http.Client _http;
 
@@ -53,6 +63,9 @@ class ToolRegistry {
   static const String readWeb = 'read-web';
   static const String searchWeb = 'search-web';
   static const String searchAiWeb = 'search-aiweb';
+  static const String showFile = 'show-file';
+  static const String generateImageTool = 'generate-image';
+  static const String currentTime = 'current-time';
 
   static Map<String, dynamic> _fn(
     String name,
@@ -76,6 +89,7 @@ class ToolRegistry {
     required bool memory,
     required bool files,
     bool web = false,
+    bool image = false,
   }) {
     final list = <Map<String, dynamic>>[];
     if (memory) {
@@ -282,6 +296,15 @@ class ToolRegistry {
           },
           required: ['path'],
         ),
+        _fn(
+          showFile,
+          '把工作区中的一个文件作为附件展示给用户（图片 / 音频 / 视频 / 文本等，单个 ≤6MB）。'
+              '适合用户问“把那张图发给我”“看看刚才存的文件”时使用。',
+          {
+            'path': {'type': 'string', 'description': '工作区文件路径'},
+          },
+          required: ['path'],
+        ),
       ]);
       // 兼容旧名称：模型也可能继续调用 list_files。
       list.add(
@@ -360,6 +383,30 @@ class ToolRegistry {
           required: ['query'],
         ),
       ]);
+    }
+    list.add(
+      _fn(
+        currentTime,
+        '获取当前日期、时间和时区，适合需要知道“今天”“现在”的问题。',
+        const {},
+      ),
+    );
+    if (image) {
+      list.add(
+        _fn(
+          generateImageTool,
+          '调用已配置的生图接口生成图片（Gemini 或 OpenAI 兼容），'
+              '图片会保存到工作区并在聊天中展示给用户。',
+          {
+            'prompt': {'type': 'string', 'description': '图片描述，越具体越好'},
+            'path': {
+              'type': 'string',
+              'description': '可选：保存到工作区的路径（如 pictures/cat.png），省略自动命名',
+            },
+          },
+          required: ['prompt'],
+        ),
+      );
     }
     return list;
   }
@@ -442,6 +489,12 @@ class ToolRegistry {
         return _edit(args);
       case deleteFile:
         return _delete(args);
+      case showFile:
+        return _showFile(args);
+      case generateImageTool:
+        return _generateImageTool(args);
+      case currentTime:
+        return _currentTime(args);
       case searchWeb:
         return _searchWeb(args);
       case readWeb:
@@ -526,6 +579,12 @@ class ToolRegistry {
     if (path.isNotEmpty) {
       final file = data.fileByPath(path);
       if (file != null) {
+        if (file.isBinary) {
+          return ToolOutcome(
+            '文件 ${file.path}（二进制，${file.size} 字节，${file.mime.isEmpty ? '未知类型' : file.mime}）\n'
+            '二进制文件不能按文本读取；可用 read_file（返回元信息）或发送到对话。',
+          );
+        }
         return ToolOutcome(
           '文件 ${file.path}（${file.content.length} 字符）\n'
           '首行：${file.content.isEmpty ? '（空）' : file.content.split('\n').first}',
@@ -559,9 +618,20 @@ class ToolRegistry {
     }
     for (final f in files) {
       if (shown >= maxEntries) break;
-      final first = f.content.isEmpty ? '' : '：${f.content.split('\n').first}';
-      final preview = first.length > 60 ? '${first.substring(0, 60)}…' : first;
-      lines.add('- 📄 ${f.path}（${f.content.length} 字符）$preview');
+      if (f.isBinary) {
+        final kind = f.isImage
+            ? '图片'
+            : f.isAudio
+            ? '音频'
+            : f.isVideo
+            ? '视频'
+            : '二进制';
+        lines.add('- 📄 ${f.path}（$kind，${f.size} 字节）');
+      } else {
+        final first = f.content.isEmpty ? '' : '：${f.content.split('\n').first}';
+        final preview = first.length > 60 ? '${first.substring(0, 60)}…' : first;
+        lines.add('- 📄 ${f.path}（${f.content.length} 字符）$preview');
+      }
       shown++;
     }
     if (total > shown) {
@@ -574,6 +644,12 @@ class ToolRegistry {
     final path = _requirePath(args['path']);
     final file = data.fileByPath(path);
     if (file == null) throw ToolException('文件不存在：$path');
+    if (file.isBinary) {
+      return ToolOutcome(
+        '文件 $path 是二进制文件（${file.size} 字节，${file.mime.isEmpty ? '未知类型' : file.mime}），'
+        '无法按文本读取。它是工作区文件，可以在工作区页面查看 / 导出 / 发送到对话。',
+      );
+    }
     final lines = file.content.split('\n');
     final start = args['start_line'] is num
         ? (args['start_line'] as num).toInt()
@@ -625,12 +701,20 @@ class ToolRegistry {
     }
     final existing = data.fileByPath(path);
     if (existing != null) {
+      if (existing.isBinary) {
+        throw ToolException('$path 是二进制文件，不能用 write_file 覆盖成文本');
+      }
       existing.content = content;
       existing.updatedAt = _fileStamp(path);
       return ToolOutcome('已更新文件 $path（${content.length} 字符）。', changed: true);
     }
     data.files.add(
-      WorkspaceFile(path: path, content: content, updatedAt: _fileStamp(path)),
+      WorkspaceFile(
+        path: path,
+        content: content,
+        updatedAt: _fileStamp(path),
+        mime: 'text/plain',
+      ),
     );
     _registerParents(path);
     return ToolOutcome('已创建文件 $path（${content.length} 字符）。', changed: true);
@@ -749,7 +833,13 @@ class ToolRegistry {
         data.files.removeWhere((x) => x.path == f.path);
         data.tombstones.markDeleted('files', f.path, now);
         newFiles.add(
-          WorkspaceFile(path: newPath, content: f.content, updatedAt: stamp),
+          WorkspaceFile(
+            path: newPath,
+            content: f.content,
+            updatedAt: stamp,
+            dataBase64: f.dataBase64,
+            mime: f.mime,
+          ),
         );
       }
       for (final f in movedFolders) {
@@ -814,7 +904,12 @@ class ToolRegistry {
       data.files.removeWhere((f) => f.path == path);
       data.tombstones.markDeleted('files', path, now);
       _removeEmptyFolders(path);
-      return ToolOutcome('已删除文件 $path（${file.content.length} 字符）。', changed: true);
+      return ToolOutcome(
+        file.isBinary
+            ? '已删除文件 $path（${file.size} 字节）。'
+            : '已删除文件 $path（${file.content.length} 字符）。',
+        changed: true,
+      );
     }
     if (!_folderExists(path)) {
       throw ToolException('文件或文件夹不存在：$path');
@@ -897,7 +992,7 @@ class ToolRegistry {
       if (normalize(f.path).contains(needle)) {
         add('📄 ${f.path}（文件名匹配，${f.content.length} 字符）');
       }
-      if (nameOnly) continue;
+      if (nameOnly || f.isBinary) continue;
       final lines = f.content.split('\n');
       for (var i = 0; i < lines.length; i++) {
         final line = lines[i];
@@ -921,6 +1016,7 @@ class ToolRegistry {
     final path = _requirePath(args['path']);
     final file = data.fileByPath(path);
     if (file == null) throw ToolException('文件不存在：$path');
+    if (file.isBinary) throw ToolException('$path 是二进制文件，不能用 edit-file 编辑');
     final operation = (args['operation'] as String? ?? '').trim();
     final original = file.content;
 
@@ -1023,6 +1119,100 @@ class ToolRegistry {
     return ToolOutcome(
       '已编辑文件 $path（$operation）：${original.length} → ${updated.length} 字符。',
       changed: true,
+    );
+  }
+
+  ToolOutcome _showFile(Map<String, dynamic> args) {
+    final path = _requirePath(args['path']);
+    final file = data.fileByPath(path);
+    if (file == null) throw ToolException('工作区中没有文件：$path');
+    if (file.size > 6 * 1024 * 1024) {
+      throw ToolException(
+        '文件较大（${(file.size / 1024 / 1024).toStringAsFixed(1)} MB），'
+        '超过聊天附件的 6MB 上限，无法直接展示；请让用户在工作区查看或导出。',
+      );
+    }
+    final attachment = workspaceFileAsAttachment(file);
+    if (attachment == null) throw ToolException('无法读取文件：$path');
+    final kind = file.isImage
+        ? '图片'
+        : file.isAudio
+        ? '音频'
+        : file.isVideo
+        ? '视频'
+        : '文件';
+    return ToolOutcome(
+      '已把工作区$kind「$path」展示给用户（${file.size} 字节）。',
+      attachments: [attachment],
+    );
+  }
+
+  Future<ToolOutcome> _generateImageTool(Map<String, dynamic> args) async {
+    final prompt = (args['prompt'] as String? ?? '').trim();
+    if (prompt.isEmpty) throw ToolException('prompt 不能为空');
+    final icon = generateImage;
+    if (icon == null) {
+      throw ToolException(
+        '还没有配置生图接口：请让用户在「设置 → 生图」中填写 API Key、模型与接口。',
+      );
+    }
+    final image = await icon(prompt);
+    final ext = switch (image.mime.toLowerCase()) {
+      'image/jpeg' || 'image/jpg' => 'jpg',
+      'image/webp' => 'webp',
+      'image/gif' => 'gif',
+      _ => 'png',
+    };
+    final rawPath = (args['path'] as String? ?? '').trim();
+    final dir = generateImagePath.isEmpty ? 'generated' : generateImagePath;
+    final path = AppData.normalizePath(
+      rawPath.isNotEmpty
+          ? rawPath
+          : '$dir/image-${DateTime.now().millisecondsSinceEpoch}.$ext',
+    );
+    if (path.isEmpty) throw ToolException('保存路径无效');
+    final bytes = image.bytes;
+    if (bytes.length > maxWorkspaceFileBytes) {
+      throw ToolException('生成的图片过大（超过 10MB），无法保存到工作区');
+    }
+    final existing = data.fileByPath(path);
+    final deletedAt = data.tombstones.files[path] ?? 0;
+    final stamp = nowMs() > deletedAt ? nowMs() : deletedAt + 1;
+    final file = WorkspaceFile(
+      path: path,
+      dataBase64: base64Encode(bytes),
+      mime: image.mime,
+      updatedAt: stamp,
+    );
+    if (existing != null) {
+      data.files.removeWhere((f) => f.path == path);
+      data.tombstones.markDeleted('files', path, nowMs());
+    }
+    data.files.add(file);
+    _registerParents(path);
+    final attachment = workspaceFileAsAttachment(file);
+    return ToolOutcome(
+      '已生成图片并保存到工作区 $path（${bytes.length} 字节，${image.mime}）。'
+      '${image.text.trim().isEmpty ? '' : '\n模型附言：${image.text.trim()}'}',
+      changed: true,
+      attachments: attachment == null ? const [] : [attachment],
+    );
+  }
+
+  ToolOutcome _currentTime(Map<String, dynamic> args) {
+    final now = DateTime.now();
+    const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+    final offset = now.timeZoneOffset;
+    final sign = offset.isNegative ? '-' : '+';
+    final abs = offset.abs();
+    final zone = '$sign${abs.inHours.toString().padLeft(2, '0')}:'
+        '${(abs.inMinutes % 60).toString().padLeft(2, '0')}';
+    String two(int n) => n.toString().padLeft(2, '0');
+    return ToolOutcome(
+      '当前本地时间：${now.year}-${two(now.month)}-${two(now.day)} '
+      '${two(now.hour)}:${two(now.minute)}:${two(now.second)} '
+      '（星期${weekdays[now.weekday - 1]}，UTC$zone，时区 ${now.timeZoneName}）\n'
+      'UTC：${now.toUtc().toIso8601String()}',
     );
   }
 
@@ -1292,7 +1482,10 @@ class ToolRegistry {
 }
 
 class ToolOutcome {
-  ToolOutcome(this.text, {this.changed = false});
+  ToolOutcome(this.text, {this.changed = false, this.attachments = const []});
   final String text;
   final bool changed;
+
+  /// 工具附带展示在聊天里的附件（例如生成的图片、工作区图片）。
+  final List<MessageAttachment> attachments;
 }

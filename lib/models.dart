@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'dart:math';
 
 int nowMs() => DateTime.now().millisecondsSinceEpoch;
@@ -309,24 +311,108 @@ class MemoryItem {
   MemoryItem clone() => MemoryItem.fromJson(toJson());
 }
 
+/// 工作区文件大小上限：文本 200KB（与 maxFileSize 一致），
+/// 二进制文件（图片/音频/PDF 等）10MB，随同步包一起传输。
+const int maxWorkspaceTextBytes = 200 * 1024;
+const int maxWorkspaceBinaryBytes = 10 * 1024 * 1024;
+
 class WorkspaceFile {
-  WorkspaceFile({required this.path, required this.content, int? updatedAt})
-    : updatedAt = updatedAt ?? nowMs();
+  WorkspaceFile({
+    required this.path,
+    this.content = '',
+    int? updatedAt,
+    this.dataBase64 = '',
+    this.mime = '',
+  }) : updatedAt = updatedAt ?? nowMs();
 
   String path;
+
+  /// 文本内容（二进制文件为空，数据在 dataBase64）。
   String content;
   int updatedAt;
+
+  /// 二进制文件（图片/音频/PDF 等）以 base64 保存，随同步包一起传输。
+  String dataBase64;
+
+  /// 二进制文件的 MIME 类型。
+  String mime;
+
+  bool get isBinary => dataBase64.isNotEmpty;
+
+  /// 扩展名（不含点），小写；无扩展名返回空串。
+  String get extension {
+    final base = path.split('/').last;
+    final dot = base.lastIndexOf('.');
+    if (dot <= 0) return '';
+    return base.substring(dot + 1).toLowerCase();
+  }
+
+  /// 图片类型：根据扩展名或 MIME 判断。
+  bool get isImage {
+    final ext = extension;
+    return mime.startsWith('image/') ||
+        const {'png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'heic'}.contains(ext);
+  }
+
+  bool get isAudio {
+    final ext = extension;
+    return mime.startsWith('audio/') ||
+        const {'wav', 'mp3', 'm4a', 'ogg', 'flac', 'aac', 'webm', 'opus'}.contains(ext);
+  }
+
+  bool get isVideo {
+    final ext = extension;
+    return mime.startsWith('video/') ||
+        const {'mp4', 'mov', 'mkv', 'webm', 'avi', '3gp', 'm4v'}.contains(ext);
+  }
+
+  /// 可用文本编辑器打开的文件（无扩展名、txt、log、md、json 等）。
+  bool get isText {
+    if (isBinary && !mime.startsWith('text/') &&
+        !mime.contains('json') &&
+        !mime.contains('xml') &&
+        !mime.contains('javascript') &&
+        !mime.contains('yaml')) {
+      return false;
+    }
+    final ext = extension;
+    if (ext.isEmpty) return true;
+    const textExts = {
+      'txt', 'log', 'md', 'markdown', 'json', 'yaml', 'yml', 'xml', 'csv',
+      'ini', 'conf', 'cfg', 'toml', 'dart', 'py', 'js', 'ts', 'java', 'kt',
+      'c', 'h', 'cpp', 'go', 'rs', 'sh', 'bat', 'html', 'css', 'sql', 'properties',
+    };
+    return textExts.contains(ext);
+  }
+
+  /// 文件字节大小（文本按 UTF-8 计，二进制按 base64 解码后的精确字节数）。
+  int get size {
+    if (dataBase64.isEmpty) return utf8.encode(content).length;
+    final len = dataBase64.length;
+    if (len == 0) return 0;
+    var padding = 0;
+    if (dataBase64.endsWith('==')) {
+      padding = 2;
+    } else if (dataBase64.endsWith('=')) {
+      padding = 1;
+    }
+    return (len * 3) ~/ 4 - padding;
+  }
 
   factory WorkspaceFile.fromJson(Map<String, dynamic> j) => WorkspaceFile(
     path: _str(j['path']),
     content: _str(j['content']),
     updatedAt: _int(j['updatedAt'], nowMs()),
+    dataBase64: _str(j['dataBase64']),
+    mime: _str(j['mime']),
   );
 
   Map<String, dynamic> toJson() => {
     'path': path,
     'content': content,
     'updatedAt': updatedAt,
+    if (dataBase64.isNotEmpty) 'dataBase64': dataBase64,
+    if (mime.isNotEmpty) 'mime': mime,
   };
 
   WorkspaceFile clone() => WorkspaceFile.fromJson(toJson());
@@ -501,6 +587,27 @@ class MessageAttachment {
   bool get isImage => kind == 'image';
   bool get isAudio => kind == 'audio';
   bool get isVideo => kind == 'video';
+
+  /// 文本类文件附件（txt / log / md / json 等），内容会直接放进上下文。
+  bool get isTextFile {
+    if (kind != 'file') return false;
+    final m = mime.toLowerCase();
+    if (m.startsWith('text/') ||
+        m.contains('json') ||
+        m.contains('xml') ||
+        m.contains('yaml') ||
+        m.contains('javascript')) {
+      return true;
+    }
+    final lower = name.toLowerCase();
+    if (!lower.contains('.')) return true;
+    final ext = lower.split('.').last;
+    return const {
+      'txt', 'log', 'md', 'markdown', 'json', 'csv', 'xml', 'yaml', 'yml',
+      'ini', 'conf', 'cfg', 'toml', 'dart', 'py', 'js', 'ts', 'java', 'kt',
+      'c', 'h', 'cpp', 'go', 'rs', 'sh', 'bat', 'html', 'css', 'sql',
+    }.contains(ext);
+  }
 
   factory MessageAttachment.fromJson(Map<String, dynamic> j) =>
       MessageAttachment(

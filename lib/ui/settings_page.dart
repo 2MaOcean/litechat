@@ -100,7 +100,9 @@ class SettingsPage extends StatelessWidget {
               contentPadding: EdgeInsets.zero,
               leading: const _SettingIcon(Icons.folder_copy_outlined),
               title: const Text('工作区文件'),
-              subtitle: Text('${controller.data.files.length} 个文件 · 可查看和导出'),
+              subtitle: Text(
+                '${controller.data.files.length} 个文件 · 文本可编辑，图片/音频/PDF ≤10MB 可同步',
+              ),
               trailing: const Icon(Icons.chevron_right_rounded),
               onTap: () => _push(context, const WorkspacePage()),
             ),

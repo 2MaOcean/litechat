@@ -48,6 +48,16 @@ class ChatController extends ChangeNotifier {
   final ResponsesClient responses = ResponsesClient();
   final ImageGenerator imageGenerator = ImageGenerator();
 
+  /// 生图接口是否已配置（有 Key）。
+  bool _imageAvailable = false;
+  bool get imageAvailable => _imageAvailable;
+
+  /// 读取生图配置状态（在初始化与打开设置后刷新）。
+  Future<void> refreshImageAvailability() async {
+    final key = await secrets.read(SecretStore.imageApiKey);
+    _imageAvailable = key != null && key.trim().isNotEmpty;
+  }
+
   AppData data = AppData.empty();
   bool initialized = false;
   bool busy = false;
@@ -83,6 +93,7 @@ class ChatController extends ChangeNotifier {
       data.deviceId = 'dev-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
     }
     await store.saveMeta(data);
+    await refreshImageAvailability();
     notifyListeners();
     if (data.settings.autoSync) {
       unawaited(_autoSync());
@@ -430,6 +441,28 @@ class ChatController extends ChangeNotifier {
     await generateReply(conv, provider: provider, model: model);
   }
 
+  /// 调用当前配置的生图接口，返回图片字节。供聊天按钮与 AI 工具共用。
+  Future<GeneratedImage> _generateImageBytes({
+    required String prompt,
+    String? referenceImageBase64,
+    String referenceImageMime = 'image/png',
+  }) async {
+    final settings = data.settings;
+    final key = await secrets.read(SecretStore.imageApiKey) ?? '';
+    if (key.trim().isEmpty) {
+      throw ImageGenException('请先在「设置 → 生图」中填写 API Key');
+    }
+    return imageGenerator.generate(
+      provider: settings.imageProvider,
+      apiKey: key,
+      prompt: prompt,
+      baseUrl: settings.imageBaseUrl,
+      model: settings.imageModel,
+      referenceImageBase64: referenceImageBase64,
+      referenceImageMime: referenceImageMime,
+    );
+  }
+
   /// 调用生图接口并把图片加入当前对话（作为助手消息的图片附件）。
   Future<ChatMessage?> generateImage(
     Conversation conv, {
@@ -477,12 +510,8 @@ class ChatController extends ChangeNotifier {
     await saveConversation(conv);
     notifyListeners();
     try {
-      final image = await imageGenerator.generate(
-        provider: settings.imageProvider,
-        apiKey: key,
+      final image = await _generateImageBytes(
         prompt: prompt.trim(),
-        baseUrl: settings.imageBaseUrl,
-        model: settings.imageModel,
         referenceImageBase64: referenceImageBase64,
         referenceImageMime: referenceImageMime,
       );
@@ -768,6 +797,10 @@ class ChatController extends ChangeNotifier {
       anySearch: AnySearchClient(
         apiKey: () => secrets.read(SecretStore.anySearchKey),
       ),
+      generateImage: (prompt) => _generateImageBytes(prompt: prompt).timeout(
+        const Duration(seconds: 150),
+      ),
+      generateImagePath: 'generated',
       aiComplete: (prompt) async {
         final result = await _streamOnce(
           p,
@@ -786,6 +819,7 @@ class ChatController extends ChangeNotifier {
             memory: conv.useMemory,
             files: conv.useFiles,
             web: conv.useWeb,
+            image: _imageAvailable && conv.useFiles,
           )
         : <Map<String, dynamic>>[];
 
@@ -798,6 +832,7 @@ class ChatController extends ChangeNotifier {
           conv,
           path: path.where((m) => m.id != current.id).toList(),
           includeReasoningContent: _isDeepSeek(p),
+          imageToolAvailable: _imageAvailable && conv.useFiles,
         );
         final streamed = await _streamOnce(
           p,
@@ -840,6 +875,7 @@ class ChatController extends ChangeNotifier {
         for (final call in current.toolCalls) {
           String result;
           var isError = false;
+          var outcomeAttachments = const <MessageAttachment>[];
           try {
             // 工具调用也受取消与总超时约束，避免网络工具卡住后无法停止。
             final outcome = await Future.any<ToolOutcome>([
@@ -849,6 +885,7 @@ class ChatController extends ChangeNotifier {
               ),
             ]).timeout(const Duration(seconds: 90));
             result = outcome.text;
+            outcomeAttachments = outcome.attachments;
             if (outcome.changed) changed = true;
           } catch (e) {
             if (e is ApiException && e.message == '已停止生成') rethrow;
@@ -867,6 +904,7 @@ class ChatController extends ChangeNotifier {
             toolCallId: call.id,
             model: modelName,
             providerId: p.id,
+            attachments: outcomeAttachments,
           );
           conv.messages.add(toolMsg);
           conv.currentLeafId = toolMsg.id;
@@ -1070,6 +1108,130 @@ class ChatController extends ChangeNotifier {
   }
 
   // ---------- 工作区文件 ----------
+
+  /// 已保存、待加入某个对话输入框的附件（工作区“发送到对话”用）。
+  final Map<String, List<MessageAttachment>> _queuedAttachments = {};
+
+  Future<void> queueAttachmentForConversation(
+    String conversationId,
+    MessageAttachment attachment,
+  ) async {
+    _queuedAttachments
+        .putIfAbsent(conversationId, () => <MessageAttachment>[])
+        .add(attachment);
+    notifyListeners();
+  }
+
+  /// 取出并清空某对话排队的附件。
+  List<MessageAttachment> takeQueuedAttachments(String conversationId) {
+    final list = _queuedAttachments.remove(conversationId);
+    return list ?? const <MessageAttachment>[];
+  }
+
+  /// 新增工作区文件夹（含所有上级路径）。
+  Future<void> createWorkspaceFolder(String path) async {
+    final norm = AppData.normalizePath(path);
+    if (norm.isEmpty) return;
+    var cur = norm;
+    while (cur.isNotEmpty) {
+      if (!data.folders.contains(cur)) data.folders.add(cur);
+      data.tombstones.clearFolderDeleted(cur);
+      final idx = cur.lastIndexOf('/');
+      cur = idx <= 0 ? '' : cur.substring(0, idx);
+    }
+    await saveWorkspaceMeta();
+  }
+
+  /// 重命名文件夹：其下所有文件与子文件夹一起移动。
+  Future<void> renameWorkspaceFolder(String from, String to) async {
+    final src = AppData.normalizePath(from);
+    final dst = AppData.normalizePath(to);
+    if (src.isEmpty || dst.isEmpty || src == dst) return;
+    if (dst == src || dst.startsWith('$src/')) {
+      throw Exception('不能把文件夹移动到它自己的子路径下');
+    }
+    final now = nowMs();
+    final movedFiles = data.files
+        .where((f) => f.path == src || f.path.startsWith('$src/'))
+        .toList();
+    for (final f in movedFiles) {
+      final oldPath = f.path;
+      final newPath = dst + oldPath.substring(src.length);
+      if (data.fileByPath(newPath) != null) {
+        throw Exception('目标位置已存在文件：$newPath');
+      }
+      data.files.removeWhere((x) => x.path == oldPath);
+      data.tombstones.markDeleted('files', oldPath, now);
+      f.path = newPath;
+      f.updatedAt = now > (data.tombstones.files[newPath] ?? 0)
+          ? now
+          : (data.tombstones.files[newPath] ?? 0) + 1;
+      data.files.add(f);
+      _addParents(newPath);
+    }
+    final allFolders = data.allFolderPaths();
+    final movedFolders = allFolders
+        .where((d) => d == src || d.startsWith('$src/'))
+        .toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    for (final d in movedFolders) {
+      final newD = dst + d.substring(src.length);
+      data.folders.removeWhere((x) => x == d);
+      data.tombstones.markFolderDeleted(d, now);
+      data.folders.removeWhere((x) => x == newD);
+      if (!data.folders.contains(newD)) data.folders.add(newD);
+      data.tombstones.clearFolderDeleted(newD);
+    }
+    final targetParent = dst.contains('/')
+        ? dst.substring(0, dst.lastIndexOf('/'))
+        : '';
+    if (targetParent.isNotEmpty) _addParents('$targetParent/x');
+    await saveWorkspaceMeta();
+  }
+
+  /// 递归删除文件夹（包含其中的文件和子文件夹）。
+  Future<void> deleteWorkspaceFolder(String path) async {
+    final dir = AppData.normalizePath(path);
+    if (dir.isEmpty) return;
+    final now = nowMs();
+    final toDelete = data.files
+        .where((f) => f.path.startsWith('$dir/'))
+        .toList();
+    for (final f in toDelete) {
+      data.files.removeWhere((x) => x.path == f.path);
+      data.tombstones.markDeleted('files', f.path, now);
+    }
+    final folders = data.allFolderPaths()
+        .where((d) => d == dir || d.startsWith('$dir/'))
+        .toList()
+      ..sort((a, b) => b.length.compareTo(a.length));
+    for (final d in folders) {
+      data.folders.removeWhere((x) => x == d);
+      data.tombstones.markFolderDeleted(d, now);
+    }
+    await saveWorkspaceMeta();
+  }
+
+  void _addParents(String filePath) {
+    var idx = filePath.lastIndexOf('/');
+    while (idx > 0) {
+      final parent = filePath.substring(0, idx);
+      if (!data.folders.contains(parent)) data.folders.add(parent);
+      idx = parent.lastIndexOf('/');
+    }
+  }
+
+  Future<void> saveWorkspaceFiles() async {
+    await store.saveFiles(data.files, data.folders);
+    notifyListeners();
+  }
+
+  /// 保存工作区目录结构与删除标记（不修改文件内容）。
+  Future<void> saveWorkspaceMeta() async {
+    await store.saveFiles(data.files, data.folders);
+    await store.saveTombstones(data.tombstones);
+    notifyListeners();
+  }
 
   Future<void> saveWorkspaceFile(WorkspaceFile file) async {
     // 文件被删除后同名重建时，更新时间必须晚于删除标记，否则同步合并会再次删掉它。

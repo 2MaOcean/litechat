@@ -1,9 +1,18 @@
+import 'dart:convert';
+
 import 'data.dart';
 import 'models.dart';
 
+/// 文本附件写入提示词的最大字符数（超出截断，避免一次塞入过长文件）。
+const int maxInlineTextAttachmentChars = 30000;
+
 /// 拼接系统提示词：人设 + 回答要求 + 记忆 + 工作区文件列表 + 工具说明。
 /// 支持全局配置与单对话临时配置（临时配置优先）。
-String buildSystemPrompt(AppData data, Conversation conv) {
+String buildSystemPrompt(
+  AppData data,
+  Conversation conv, {
+  bool imageToolAvailable = false,
+}) {
   final buffers = <String>[];
   final persona = conv.tempPersonaEnabled
       ? data.personaById(conv.tempPersonaId)
@@ -38,7 +47,10 @@ String buildSystemPrompt(AppData data, Conversation conv) {
       'add-file（新建文件或文件夹）、move-file（移动文件/文件夹）、rename-file（重命名）、search-file（按名称或内容搜索）、delete_file（删除文件或文件夹，文件夹会递归删除）。\n'
       '工作区目录：\n${folderNames.isEmpty ? '（暂无文件夹）' : folderNames}\n'
       '工作区文件：\n${names.isEmpty ? '（暂无文件）' : names}\n'
-      '修改已有文件优先用 edit-file 只改需要的部分；需要完整保存或创建资料时用 write_file；操作前不确定路径时先用 ls-file 或 search-file 查看。',
+      '修改已有文件优先用 edit-file 只改需要的部分；需要完整保存或创建资料时用 write_file；操作前不确定路径时先用 ls-file 或 search-file 查看。\n'
+      '工作区里可能有图片、音频、视频等二进制文件（ls-file 会标出大小），可用 show-file 把它们作为附件展示给用户；'
+      '二进制文件不能按文本读写。用户上传的文本文件（txt / log / 无扩展名等）会在消息中直接给出内容；'
+      '需要保存为工作区文件时，用 ls-file 查看后在合适目录用 write_file 创建。',
     );
   }
   if (conv.useMemory) {
@@ -64,6 +76,17 @@ String buildSystemPrompt(AppData data, Conversation conv) {
       );
     }
   }
+  if (conv.useMemory || conv.useFiles || conv.useWeb) {
+    buffers.add(
+      '【时间工具】current-time 可获取当前日期、时间与时区；涉及“今天”“现在”“多久以前”等问题时先调用它。',
+    );
+  }
+  if (imageToolAvailable && conv.useFiles) {
+    buffers.add(
+      '【生图工具】generate-image 会调用已配置的生图接口生成图片，保存到工作区（默认 generated/）并在聊天中展示；'
+      '用户想要图片时调用它，prompt 写清楚画面内容、风格与细节。',
+    );
+  }
   if (conv.reasoningEffort.isNotEmpty) {
     buffers.add(
       '【思考深度】当前对话的思考深度设置为 ${conv.reasoningEffort}。',
@@ -78,9 +101,14 @@ List<Map<String, dynamic>> buildApiMessages(
   Conversation conv, {
   required List<ChatMessage> path,
   bool includeReasoningContent = false,
+  bool imageToolAvailable = false,
 }) {
   final out = <Map<String, dynamic>>[];
-  var system = buildSystemPrompt(data, conv);
+  var system = buildSystemPrompt(
+    data,
+    conv,
+    imageToolAvailable: imageToolAvailable,
+  );
   // 摘要只在其覆盖到的消息仍在当前分支上时才有意义（切换分支后不能串用）。
   final summaryApplies = conv.contextSummary.trim().isNotEmpty &&
       (conv.contextSummaryThrough == null ||
@@ -164,6 +192,22 @@ Object _messageContent(ChatMessage m) {
       parts.add({
         'type': 'input_audio',
         'input_audio': {'data': a.dataBase64, 'format': format},
+      });
+    } else if (a.isTextFile && a.dataBase64.isNotEmpty) {
+      // 文本文件（txt / log / 无扩展名等）直接解码后放进上下文，让模型能阅读。
+      var fileText = '';
+      try {
+        fileText = utf8.decode(base64Decode(a.dataBase64), allowMalformed: true);
+      } catch (_) {}
+      if (fileText.length > maxInlineTextAttachmentChars) {
+        fileText =
+            '${fileText.substring(0, maxInlineTextAttachmentChars)}\n…（文本过长已截断，'
+            '共 ${fileText.length} 字符）';
+      }
+      parts.add({
+        'type': 'text',
+        'text': '[文本附件：${a.name.isEmpty ? 'text.txt' : a.name}'
+            '（${a.size} 字节）]\n$fileText',
       });
     } else {
       final label = switch (a.kind) {
