@@ -64,6 +64,7 @@ class _ChatPageState extends State<ChatPage> {
     if (controller == null || !mounted) return;
     final conv = widget.conversation;
     if (conv == null) return;
+    // 从工作区「发送到对话」排队的附件在这里进入输入框。
     final queued = controller.takeQueuedAttachments(conv.id);
     if (queued.isNotEmpty && mounted) {
       setState(() => _pending.addAll(queued));
