@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:provider/provider.dart';
 
+import '../attachments.dart';
 import '../data.dart';
 import '../models.dart';
 import '../state.dart';
@@ -510,6 +511,15 @@ class _WorkspacePageState extends State<WorkspacePage> {
     final controller = context.read<ChatController>();
     final attachment = workspaceFileAsAttachment(file);
     if (attachment == null || !mounted) return;
+    if (attachment.size > maxAttachmentBytes) {
+      showToast(
+        context,
+        '文件超过聊天附件 ${maxAttachmentBytes ~/ 1024 ~/ 1024}MB 上限，'
+        '可导出后在对话里用附件按钮发送',
+        error: true,
+      );
+      return;
+    }
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => _SendToConversationPage(attachment: attachment),

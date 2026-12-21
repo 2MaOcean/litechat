@@ -15,6 +15,7 @@ import '../attachments.dart';
 import '../models.dart';
 import '../state.dart';
 import '../voice.dart';
+import '../workspace_files.dart';
 import 'chat_settings_sheet.dart';
 import 'common.dart';
 import 'workspace_page.dart';
@@ -163,6 +164,12 @@ class _ChatPageState extends State<ChatPage> {
               subtitle: const Text('txt / log / 无扩展名等，内容会直接给模型阅读'),
               onTap: () => Navigator.pop(ctx, 'text'),
             ),
+            ListTile(
+              leading: const Icon(Icons.folder_copy_outlined),
+              title: const Text('从工作区选择'),
+              subtitle: const Text('把工作区里的文件作为附件发送'),
+              onTap: () => Navigator.pop(ctx, 'workspace'),
+            ),
           ],
         ),
       ),
@@ -181,7 +188,106 @@ class _ChatPageState extends State<ChatPage> {
         await _addAttachment(_picker.recordVideo);
       case 'text':
         await _addAttachment(_picker.pickTextFile);
+      case 'workspace':
+        await _pickFromWorkspace();
     }
+  }
+
+  /// 从工作区选一个文件作为待发送附件（大小不超过聊天附件上限）。
+  Future<void> _pickFromWorkspace() async {
+    final controller = context.read<ChatController>();
+    final files = [...controller.data.files]
+      ..sort((a, b) => a.path.compareTo(b.path));
+    if (files.isEmpty) {
+      if (mounted) showToast(context, '工作区是空的，请先在「工作区」中添加文件');
+      return;
+    }
+    final picked = await showModalBottomSheet<WorkspaceFile>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        return SafeArea(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.6,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 14, 16, 8),
+                  child: Row(
+                    children: [
+                      Text(
+                        '从工作区选择',
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        '聊天附件上限 ${maxAttachmentBytes ~/ 1024 ~/ 1024}MB',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Flexible(
+                  child: ListView.builder(
+                    shrinkWrap: true,
+                    itemCount: files.length,
+                    itemBuilder: (ctx, i) {
+                      final f = files[i];
+                      final icon = f.isImage
+                          ? Icons.image_outlined
+                          : f.isAudio
+                          ? Icons.audiotrack_rounded
+                          : f.isVideo
+                          ? Icons.videocam_outlined
+                          : f.isBinary
+                          ? Icons.insert_drive_file_outlined
+                          : Icons.notes_rounded;
+                      return ListTile(
+                        dense: true,
+                        leading: Icon(icon, size: 20),
+                        title: Text(
+                          f.path,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: Text(
+                          f.isBinary
+                              ? '${(f.size / 1024).toStringAsFixed(0)} KB'
+                              : '${f.content.length} 字符',
+                        ),
+                        enabled: f.size <= maxAttachmentBytes,
+                        onTap: f.size <= maxAttachmentBytes
+                            ? () => Navigator.pop(ctx, f)
+                            : null,
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (picked == null || !mounted) return;
+    final attachment = workspaceFileAsAttachment(picked);
+    if (attachment == null) {
+      showToast(context, '这个文件无法作为附件发送', error: true);
+      return;
+    }
+    if (attachment.size > maxAttachmentBytes) {
+      showToast(context, '文件超过聊天附件 6MB 上限，可在工作区导出', error: true);
+      return;
+    }
+    setState(() => _pending.add(attachment));
   }
 
   Future<void> _generateImage() async {
