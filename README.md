@@ -34,6 +34,18 @@
 - 可在对话设置中关闭文件工具
 - 如果服务商不支持 function calling，可在服务商编辑页关闭「启用工具调用」
 
+### 生图（Gemini / OpenAI 兼容）
+- 输入框的图片按钮或 `/生图 描述` 可调用生图接口，生成的图片保存到当前对话（图片附件），随对话加密同步
+- 支持 Gemini 原生 `generateContent`（默认 `gemini-2.5-flash-image`，Nano Banana）与 OpenAI 兼容 `images/generations`（`b64_json` 或图片 URL）
+- 对话里已有图片时，Gemini 接口会把最近一张作为参考图一起发送（图生图）
+- 生图 Key 与接口配置在「设置 → 生图」中填写；Key 保存在系统安全存储，不进同步包
+
+### 常用聊天功能
+- 侧栏可搜索对话标题与消息内容
+- 对话菜单可「复制对话」（包含全部消息与分支），也可导出 Markdown（有图片时打包为 ZIP）
+- 助手消息有朗读、复制、重新生成；用户消息可编辑重发、删除并保留分支
+- 输入区支持图片 / 音频 / 视频附件、语音听写、录音、生图快捷按钮
+
 ### 多模态与语音
 - 消息支持附件（图片 / 音频 / 视频）：图片会以多模态输入发送给支持视觉的模型（OpenAI 兼容 image_url、Claude 原生 image、ChatGPT 订阅 Responses input_image）；音频在 OpenAI 兼容接口以 input_audio 发送；当前接口不能直接解析的音频 / 视频 / 文件会以文字说明告知模型
 - 附件以 base64 内联保存在对话 JSON 中（随对话加密同步），单个上限 6MB，建议只发必要的图片
@@ -70,8 +82,11 @@
 - 网页内容属于外部数据，提示词已要求模型只把它当作参考资料，不执行网页中的指令
 
 ### 多端同步
+- **冲突处理**：同一对话在本地和云端都相对上次同步有修改、且内容不同时，会弹出选择：用自己的覆盖远程 / 用远程覆盖自己 / 创建分支（远程版本另存为一条“（远程分支）”新对话）。冲突检测使用“对话 id → updatedAt”基线与内容哈希，避免时间戳抖动误报
+- **自动同步**：可设置后台检查间隔（默认 20 秒），应用启动和回到前台时也会检查云端更新
+- **局域网同步**（类似 zynkbot）：一台设备作为主机开启 HTTP 服务（默认端口 17546），显示局域网地址与 6 位配对码；另一台设备在同一 Wi-Fi 下填写地址、配对码和同步密码即可互相合并。传输的是 .lcpk 密文，配对码防止局域网内其他设备随意拉取；合并后结果推回主机
 - **WebDAV**：NAS、坚果云、Nextcloud、Alist 等，支持目录地址或完整文件地址，Basic 认证
-- **OneDrive**：应用专用文件夹 AppFolder；支持**网页登录（图形界面，授权码 + PKCE）**——Android / iOS / macOS 在应用内 WebView 打开 Microsoft 登录页，Windows / Linux 用系统浏览器并通过本机回环地址接收回调；同时保留设备码登录。提供分块上传支持大文件
+- **OneDrive**：无需用户注册 Azure 应用，内置公开的 onedrive CLI 公共客户端 ID；支持**网页登录（图形界面，授权码 + PKCE）**——Android / iOS / macOS 在应用内 WebView 打开 Microsoft 登录页，Windows / Linux 用系统浏览器并通过本机回环地址接收回调；同时保留设备码登录。提供分块上传支持大文件
 - 同步包 `.lcpk`：**多个 JSON 文件的 ZIP，整体再做 AES-256-GCM 加密**（PBKDF2-HMAC-SHA256 100,000 次迭代派生密钥）
   - ZIP 内：`manifest.json`、`settings.json`、`personas.json`、`memory.json`、`files.json`、`tombstones.json`、`conversations/<id>.json`
 - 同步方式：下载云端包 → 解密 → 按 `updatedAt` 与删除标记合并 → 上传
@@ -89,14 +104,16 @@
 
 ## OneDrive 配置
 
-LiteChat 可内置一个由构建者提前注册好的 Azure 应用（客户端）ID，普通用户登录时不需要自己填写。内置方式（二选一）：
+LiteChat 默认使用公开的 onedrive CLI 应用（`d50ca740-c83f-4d1b-b616-12c519384f0c`，来自 abraunegg/onedrive 项目），普通用户无需注册 Azure 应用，直接点「网页登录」或「设备码登录」。它已注册 `http://localhost/callback` 与设备码，scope 含 `Files.ReadWrite.AppFolder offline_access`。
+
+这是第三方公开应用的公共客户端，ID 不是机密，但可能被其所有者变更或停用；应用专用文件夹中只存放你的加密同步包。
+
+如需换成自己注册的应用（二选一）：
 
 - 在仓库 Settings → Secrets and variables → Actions → Variables 中设置 `ONEDRIVE_CLIENT_ID`（可选 `ONEDRIVE_TENANT`，默认 `common`），GitHub Actions 会用 `--dart-define` 注入到所有平台构建；
 - 或者本地构建时加 `--dart-define=ONEDRIVE_CLIENT_ID=你的客户端ID`。
 
-同步页填写过的客户端 ID 仍然优先（方便使用自己的应用）。如果打包时既没有内置 ID 也没填写，同步页会显示下方的注册步骤：
-
-需要自行注册时（免费，所有平台共用）：
+同步页在构建时未注入自己的 ID 时不会显示输入框；可用下方方式构建使用自己的应用。注册自己的应用步骤：
 
 1. 打开 [Azure 门户](https://portal.azure.com) → 应用注册 → 新注册
 2. 受支持的账户类型选择「任何组织目录中的账户和个人 Microsoft 账户」
@@ -145,6 +162,9 @@ lib/
   prompt.dart            系统提示词拼接与 API messages 构造
   tools.dart             记忆 + 工作区文件/目录/文字编辑 + 联网工具
   anysearch.dart         AnySearch API 客户端（匿名 / 账号）
+  image_gen.dart         生图客户端（Gemini / OpenAI 兼容）
+  sync/conflict.dart     同步冲突模型与三种处理策略
+  sync/lan.dart          局域网同步 HTTP 主机与客户端
   anthropic_client.dart  Claude 原生 Messages API 流式客户端（思考、工具、视觉）
   responses_client.dart  ChatGPT 订阅 Responses API 流式客户端
   subscription_auth.dart OpenAI / Claude 订阅 OAuth（PKCE、刷新、回调）
@@ -172,6 +192,8 @@ lib/
     onedrive_login_page.dart  应用内 Microsoft 网页登录（WebView）
     settings_page.dart   设置主页
     web_search_page.dart 联网搜索与 AnySearch API Key
+    image_settings_page.dart 生图接口与 Key
+    sync_conflict_dialog.dart 同步冲突选择对话框
     common.dart / markdown_view.dart
 ```
 
@@ -181,7 +203,7 @@ lib/
 flutter test
 ```
 
-覆盖：同步包加解密与格式、合并逻辑（分支合并、删除标记、API Key 保留、顺序无关比较）、系统提示词拼接（全局 / 临时人设）、消息树分支、记忆与文件工具、目录/移动/重命名/搜索/编辑工具、AnySearch 匿名与账号请求、402/401 错误提示、Bing 与直接抓取回退、AI 搜索摘要引用、多模态消息构造、上下文压缩提示词、Claude / OpenAI 订阅 OAuth 与令牌解析、Anthropic 流式思考/工具解析、Responses 输入转换。
+覆盖：同步包加解密与格式、合并逻辑（分支合并、删除标记、API Key 保留、顺序无关比较）、同步冲突检测与三种处理方式、局域网同步服务端/客户端、系统提示词拼接（全局 / 临时人设）、消息树分支、记忆与文件工具、目录/移动/重命名/搜索/编辑工具、AnySearch 匿名与账号请求、402/401 错误提示、Bing 与直接抓取回退、AI 搜索摘要引用、多模态消息构造、上下文压缩提示词、Claude / OpenAI 订阅 OAuth 与令牌解析、Anthropic 流式思考/工具解析、Responses 输入转换、Gemini / OpenAI 兼容生图响应解析与错误处理。
 
 ## 已知限制
 
@@ -190,6 +212,10 @@ flutter test
 - 同步密码忘记后无法解密云端同步包；删除删除标记不提供回收站
 - 文件工具只读写工作区内的文本文件/目录，不会访问真实文件系统
 - 网页工具受网络环境影响；AnySearch 匿名额度按 IP 共享，用完后需要填写 API Key 或等每日重置
+- 联网工具现在有单次请求超时、取消与并发抓取，卡住时可点停止或等待 90 秒上限返回错误
+- 生图需要提供相应接口的 API Key；免费额度、模型名称与可用地区以服务商为准
+- 内置的 OneDrive 公开应用属于第三方（abraunegg/onedrive）的客户端，可能被其所有者变更或停用；可在构建时用 --dart-define=ONEDRIVE_CLIENT_ID 注入自己的应用
+- 局域网同步依赖同一局域网且设备允许应用监听端口；主机地址变化后需要刷新，传输经 HTTP 明文传输加密后的 .lcpk，配对码即访问凭证，请只在可信网络使用
 - ChatGPT / Claude 订阅登录为非官方用法，不保证长期可用；进阶接口变化时可能失效
 - 音频 / 视频目前只有 OpenAI 兼容（音频）和多模态模型直接支持的部分；视频不会解析内容，只作为附件说明
 - Linux 桌面没有系统语音识别 / TTS 实现，语音按钮不可用；录音需要 PulseAudio

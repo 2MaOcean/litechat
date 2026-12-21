@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
+
 import 'package:http/http.dart' as http;
 
 import '../config.dart';
@@ -9,6 +11,7 @@ import '../merge.dart';
 import '../models.dart';
 import '../secrets.dart';
 import '../sync_pack.dart';
+import 'conflict.dart';
 import 'onedrive_auth.dart';
 import 'remote.dart';
 
@@ -80,6 +83,28 @@ class SyncService {
     final existing = await secrets.read(SecretStore.syncPasswordKey);
     if (existing != null && existing.isNotEmpty) return existing;
     return null;
+  }
+
+  /// 上次成功同步时的对话版本（id → updatedAt），用于判断双方是否都改过。
+  Future<Map<String, int>> readBaseline() async {
+    final raw = await secrets.read(SecretStore.syncBaselineKey);
+    if (raw == null || raw.isEmpty) return <String, int>{};
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return decoded.map(
+          (k, v) => MapEntry(k.toString(), (v as num?)?.toInt() ?? 0),
+        );
+      }
+    } catch (_) {}
+    return <String, int>{};
+  }
+
+  Future<void> saveBaseline(AppData data) async {
+    final map = <String, dynamic>{
+      for (final c in data.conversations) c.id: c.updatedAt,
+    };
+    await secrets.write(SecretStore.syncBaselineKey, jsonEncode(map));
   }
 
   Future<void> saveSyncPassword(String password, {required bool remember}) async {
@@ -170,10 +195,15 @@ class SyncService {
   }
 
   /// 完整双向同步。
+  ///
+  /// 如果同一对话在本地和云端都被修改过（相对上次成功同步的基线），
+  /// 且内容确实不同，会抛出 [SyncConflictException]，由界面询问用户如何处理；
+  /// 用户选择后调用返回的 resolve 继续完成同步。
   Future<SyncResult> sync(
     String password, {
     String backend = '',
     bool includeApiKeys = true,
+    Map<String, SyncConflictChoice>? conflictChoices,
   }) async {
     if (password.isEmpty) throw SyncException('请输入同步密码');
     final local = await loadLocal();
@@ -184,7 +214,7 @@ class SyncService {
         : await webDavBackend(settings);
     final label = backend.isEmpty ? settings.syncBackend : backend;
     try {
-      Uint8List? remoteBytes = await remote.download();
+      final Uint8List? remoteBytes = await remote.download();
       AppData? remoteData;
       if (remoteBytes != null && remoteBytes.isNotEmpty) {
         if (!SyncPack.looksLikePack(remoteBytes)) {
@@ -192,9 +222,31 @@ class SyncService {
         }
         remoteData = await SyncPack.decode(remoteBytes, password);
       }
+      final baseline = await readBaseline();
+      if (remoteData != null && conflictChoices == null) {
+        final conflicts = _detectConflicts(local, remoteData, baseline);
+        if (conflicts.isNotEmpty) {
+          throw SyncConflictException(conflicts, (choices) async {
+            return sync(
+              password,
+              backend: label,
+              includeApiKeys: includeApiKeys,
+              conflictChoices: choices,
+            );
+          });
+        }
+      }
+      final choiceCodes = <String, String>{
+        for (final e in (conflictChoices ?? const {}).entries)
+          e.key: e.value.name,
+      };
       final merged = remoteData == null
           ? local
-          : MergeEngine.merge(local, remoteData);
+          : MergeEngine.merge(
+              local,
+              remoteData,
+              conversationChoices: choiceCodes,
+            );
       // 合并结果比云端多了内容（本地有改动）或云端为空时才上传；
       // 每次加密都会使用新随机数，因此不能比较密文字节判断是否有变化。
       final changed = remoteData == null || !_dataEquivalent(merged, remoteData);
@@ -209,6 +261,7 @@ class SyncService {
         uploaded = true;
       }
       await saveLocal(merged);
+      await saveBaseline(merged);
       await secrets.write(SecretStore.lastSyncKey, '${nowMs()}');
       final result = SyncResult(
         uploaded: uploaded,
@@ -219,6 +272,7 @@ class SyncService {
       _log(result.describe(), backend: label);
       return result;
     } catch (e) {
+      if (e is SyncConflictException) rethrow;
       final message = e is SyncException || e is SyncPackException
           ? e.toString()
           : e is RemoteSyncException
@@ -230,6 +284,60 @@ class SyncService {
       if (e is RemoteSyncException) throw SyncException(e.message);
       throw SyncException(message);
     }
+  }
+
+  /// 找出本地和云端都相对基线有改动、且内容确实不同的对话。
+  List<ConversationConflict> _detectConflicts(
+    AppData local,
+    AppData remote,
+    Map<String, int> baseline,
+  ) {
+    final localById = {for (final c in local.conversations) c.id: c};
+    final remoteById = {for (final c in remote.conversations) c.id: c};
+    final conflicts = <ConversationConflict>[];
+    for (final id in localById.keys) {
+      final a = localById[id]!;
+      final b = remoteById[id];
+      if (b == null) continue;
+      final base = baseline[id];
+      final localChanged = base == null ? true : a.updatedAt > base;
+      final remoteChanged = base == null ? true : b.updatedAt > base;
+      if (!localChanged || !remoteChanged) continue;
+      final localHash = _conversationHash(a);
+      final remoteHash = _conversationHash(b);
+      if (localHash == remoteHash) continue;
+      conflicts.add(
+        ConversationConflict(
+          conversationId: id,
+          title: a.title.isEmpty ? '未命名对话' : a.title,
+          localUpdatedAt: a.updatedAt,
+          remoteUpdatedAt: b.updatedAt,
+          localPreview: _preview(a),
+          remotePreview: _preview(b),
+          localMessageCount: a.messages.length,
+          remoteMessageCount: b.messages.length,
+          localHash: localHash,
+          remoteHash: remoteHash,
+        ),
+      );
+    }
+    return conflicts;
+  }
+
+  static String _conversationHash(Conversation c) {
+    final json = c.toJson();
+    // 忽略只影响时间顺序的字段，避免两台设备仅因时间戳不同而误报。
+    json.remove('updatedAt');
+    return sha256.convert(utf8.encode(jsonEncode(json))).toString();
+  }
+
+  static String _preview(Conversation c) {
+    final leaf = c.messageById(c.currentLeafId) ??
+        (c.messages.isEmpty ? null : c.messages.last);
+    final text = leaf?.content.trim() ?? '';
+    if (text.isEmpty) return '（没有文本内容）';
+    final flat = text.replaceAll(RegExp(r'\s+'), ' ');
+    return flat.length > 80 ? '${flat.substring(0, 80)}…' : flat;
   }
 
   bool remoteBinaryMissing(Uint8List? bytes) => bytes == null;

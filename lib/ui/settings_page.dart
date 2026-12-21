@@ -8,6 +8,7 @@ import 'memory_page.dart';
 import 'personas_page.dart';
 import 'providers_page.dart';
 import 'sync_page.dart';
+import 'image_settings_page.dart';
 import 'web_search_page.dart';
 import 'workspace_page.dart';
 
@@ -180,6 +181,23 @@ class SettingsPage extends StatelessWidget {
                   ),
                 ),
               ],
+            ),
+          ),
+          const SectionTitle(
+            '生图',
+            subtitle: 'Gemini 或 OpenAI 兼容的图像生成接口',
+          ),
+          SettingCard(
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const _SettingIcon(Icons.image_outlined),
+              title: const Text('图像生成'),
+              subtitle: Text(
+                '${settings.imageProvider == 'gemini' ? 'Gemini' : 'OpenAI 兼容'}'
+                ' · ${settings.imageModel.isEmpty ? '默认模型' : settings.imageModel}',
+              ),
+              trailing: const Icon(Icons.chevron_right_rounded),
+              onTap: () => _push(context, const ImageSettingsPage()),
             ),
           ),
           const SectionTitle(

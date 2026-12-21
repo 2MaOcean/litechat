@@ -6,7 +6,7 @@ import '../state.dart';
 import 'common.dart';
 import 'sync_page.dart';
 
-class DrawerContent extends StatelessWidget {
+class DrawerContent extends StatefulWidget {
   const DrawerContent({
     super.key,
     required this.onSelect,
@@ -17,10 +17,22 @@ class DrawerContent extends StatelessWidget {
   final VoidCallback onOpenSettings;
 
   @override
+  State<DrawerContent> createState() => _DrawerContentState();
+}
+
+class _DrawerContentState extends State<DrawerContent> {
+  String _query = '';
+
+  @override
   Widget build(BuildContext context) {
     final controller = context.watch<ChatController>();
     final theme = Theme.of(context);
-    final convs = controller.conversations;
+    final convs = _query.trim().isEmpty
+        ? controller.conversations
+        : controller
+              .searchConversations(_query)
+              .map((e) => e.conversation)
+              .toList();
     return Material(
       color: theme.colorScheme.surfaceContainerLow,
       child: Column(
@@ -59,7 +71,7 @@ class DrawerContent extends StatelessWidget {
                 IconButton(
                   tooltip: '设置',
                   icon: const Icon(Icons.settings_outlined),
-                  onPressed: onOpenSettings,
+                  onPressed: widget.onOpenSettings,
                 ),
               ],
             ),
@@ -71,10 +83,40 @@ class DrawerContent extends StatelessWidget {
               child: FilledButton.icon(
                 onPressed: () {
                   final conv = controller.createConversation();
-                  onSelect(conv.id);
+                  widget.onSelect(conv.id);
                 },
                 icon: const Icon(Icons.add_rounded, size: 20),
                 label: const Text('新对话'),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+            child: SizedBox(
+              height: 38,
+              child: TextField(
+                onChanged: (v) => setState(() => _query = v),
+                decoration: InputDecoration(
+                  hintText: '搜索对话标题或内容',
+                  isDense: true,
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 10,
+                  ),
+                  prefixIcon: const Icon(Icons.search_rounded, size: 18),
+                  prefixIconConstraints: const BoxConstraints(
+                    minWidth: 34,
+                    minHeight: 30,
+                  ),
+                  filled: true,
+                  fillColor: theme.colorScheme.surfaceContainerHighest
+                      .withValues(alpha: 0.5),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+                style: theme.textTheme.bodySmall,
               ),
             ),
           ),
@@ -113,7 +155,7 @@ class DrawerContent extends StatelessWidget {
                       return _ConversationTile(
                         conversation: conv,
                         selected: controller.activeConversationId == conv.id,
-                        onTap: () => onSelect(conv.id),
+                        onTap: () => widget.onSelect(conv.id),
                       );
                     },
                   ),
@@ -296,6 +338,12 @@ class _ConversationTile extends StatelessWidget {
               onTap: () => Navigator.pop(ctx, 'rename'),
             ),
             ListTile(
+              leading: const Icon(Icons.copy_all_rounded),
+              title: const Text('复制对话'),
+              subtitle: const Text('包含所有消息和分支，生成一条新对话'),
+              onTap: () => Navigator.pop(ctx, 'duplicate'),
+            ),
+            ListTile(
               leading: const Icon(Icons.cleaning_services_outlined),
               title: const Text('清空消息'),
               onTap: () => Navigator.pop(ctx, 'clear'),
@@ -322,6 +370,12 @@ class _ConversationTile extends StatelessWidget {
           confirmText: '保存',
         );
         if (name != null) await controller.renameConversation(conversation, name);
+        break;
+      case 'duplicate':
+        final copy = await controller.duplicateConversation(conversation);
+        if (copy != null && context.mounted) {
+          showToast(context, '已创建副本「${copy.title}」');
+        }
         break;
       case 'clear':
         if (await confirmDialog(

@@ -1,5 +1,6 @@
 import 'data.dart';
 import 'models.dart';
+import 'sync/conflict.dart';
 
 /// 纯函数合并逻辑：本地数据和同步包数据按 updatedAt / tombstones 做最后写入者胜出，
 /// 保证多设备同步时不会把已删除的内容“复活”，也不丢另一台设备上的新对话与分支。
@@ -8,7 +9,12 @@ class MergeEngine {
 
   /// 合并两个 AppData（[local] 为主，[remote] 为同步包中的内容）。
   /// 返回一个全新的 AppData，不修改入参。
-  static AppData merge(AppData local, AppData remote) {
+  static AppData merge(
+    AppData local,
+    AppData remote, {
+    Map<String, String> conversationChoices = const <String, String>{},
+    List<ConversationConflict> conflicts = const <ConversationConflict>[],
+  }) {
     final mergedTombstones = _mergeTombstones(
       local.tombstones,
       remote.tombstones,
@@ -50,7 +56,12 @@ class MergeEngine {
         (old, fresh) => old.clone()..path = fresh.path,
       ),
       folders: {...local.folders, ...remote.folders}.toList(),
-      conversations: _mergeConversations(local, remote),
+      conversations: _mergeConversations(
+        local,
+        remote,
+        choices: conversationChoices,
+        conflicts: conflicts,
+      ),
       tombstones: mergedTombstones,
       deviceId: local.deviceId,
     );
@@ -189,7 +200,12 @@ class MergeEngine {
     return out;
   }
 
-  static List<Conversation> _mergeConversations(AppData local, AppData remote) {
+  static List<Conversation> _mergeConversations(
+    AppData local,
+    AppData remote, {
+    Map<String, String> choices = const <String, String>{},
+    List<ConversationConflict> conflicts = const <ConversationConflict>[],
+  }) {
     final localById = {for (final c in local.conversations) c.id: c};
     final remoteById = {for (final c in remote.conversations) c.id: c};
     final tombstonesForConvs = <String, int>{}
@@ -219,6 +235,26 @@ class MergeEngine {
         continue;
       }
       // 保留较新的元数据，合并消息树
+      final choice = choices[id];
+      if (choice == 'useLocal') {
+        out.add(a.clone());
+        continue;
+      }
+      if (choice == 'useRemote') {
+        out.add(b.clone());
+        continue;
+      }
+      if (choice == 'fork') {
+        // 本地保留原 id，远程复制为一条新对话，两边都不丢。
+        out.add(a.clone());
+        final remoteCopy = b.clone()
+          ..id = newId()
+          ..title = '${b.title}（远程分支）'
+          ..updatedAt = _max(b.updatedAt, a.updatedAt)
+          ..createdAt = nowMs();
+        out.add(remoteCopy);
+        continue;
+      }
       final newer = b.updatedAt > a.updatedAt ? b : a;
       final merged = a.clone();
       merged.title = newer.title;

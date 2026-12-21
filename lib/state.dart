@@ -9,11 +9,14 @@ import 'anysearch.dart';
 import 'api_client.dart';
 import 'config.dart';
 import 'data.dart';
+import 'image_gen.dart';
 import 'merge.dart';
 import 'models.dart';
 import 'prompt.dart';
 import 'responses_client.dart';
 import 'secrets.dart';
+import 'sync/conflict.dart';
+import 'sync/lan.dart';
 import 'sync/onedrive_auth.dart';
 import 'sync/sync_service.dart';
 import 'subscription_auth.dart';
@@ -43,6 +46,7 @@ class ChatController extends ChangeNotifier {
   final ChatApiClient api;
   final AnthropicMessagesClient anthropic = AnthropicMessagesClient();
   final ResponsesClient responses = ResponsesClient();
+  final ImageGenerator imageGenerator = ImageGenerator();
 
   AppData data = AppData.empty();
   bool initialized = false;
@@ -52,7 +56,17 @@ class ChatController extends ChangeNotifier {
   StreamController<void>? _cancelController;
   bool _generatingActive = false;
   String? errorMessage;
+  Timer? _autoSyncTimer;
+  bool _syncingNow = false;
 
+  /// 同步时发现的冲突（界面弹出选择后调用 resolveSyncConflicts）。
+  SyncConflictException? pendingSyncConflict;
+
+  /// 局域网同步主机。
+  LanSyncServer? _lanServer;
+  LanSyncStatus? lanStatus;
+
+  bool get lanServerRunning => _lanServer != null;
 
   Future<void> init() async {
     data = await store.load();
@@ -65,6 +79,10 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
     if (data.settings.autoSync) {
       unawaited(_autoSync());
+      _startAutoSyncTimer();
+    }
+    if (data.settings.lanSyncEnabled) {
+      unawaited(restoreLanServer());
     }
   }
 
@@ -73,7 +91,73 @@ class ChatController extends ChangeNotifier {
     if (password == null || password.isEmpty) return;
     try {
       await syncNow(password, silent: true);
+    } on SyncConflictException {
+      // 保留 pendingSyncConflict，由主页监听后弹出选择对话框。
     } catch (_) {}
+  }
+
+  /// 后台定时检查云端是否有新数据（自动同步）。间隔为 0 时只同步一次。
+  void _startAutoSyncTimer() {
+    _autoSyncTimer?.cancel();
+    final seconds = data.settings.autoSyncIntervalSeconds;
+    if (!data.settings.autoSync || seconds <= 0) return;
+    _autoSyncTimer = Timer.periodic(Duration(seconds: seconds), (_) {
+      if (_syncingNow || _generatingActive || data.settings.syncBackend.isEmpty) {
+        return;
+      }
+      unawaited(_autoSync());
+    });
+  }
+
+  void restartAutoSyncTimer() => _startAutoSyncTimer();
+
+  /// 应用回到前台时调用：若有记住的同步密码，立即检查一次云端更新。
+  Future<void> syncOnResume() async {
+    if (!data.settings.autoSync || _syncingNow || _generatingActive) return;
+    await _autoSync();
+  }
+
+  @override
+  void dispose() {
+    _autoSyncTimer?.cancel();
+    unawaited(_lanServer?.stop());
+    super.dispose();
+  }
+
+  /// 用户为冲突选择了处理方式后继续完成同步。
+  Future<SyncResult?> resolveSyncConflicts(
+    Map<String, SyncConflictChoice> choices,
+  ) async {
+    final pending = pendingSyncConflict;
+    pendingSyncConflict = null;
+    if (pending == null) return null;
+    try {
+      final password = await syncService.getSyncPassword() ?? '';
+      final result = await syncNow(
+        password,
+        conflictChoices: choices,
+      );
+      notifyListeners();
+      return result;
+    } catch (e) {
+      if (e is SyncConflictException) {
+        pendingSyncConflict = e;
+      } else {
+        errorMessage = e.toString();
+      }
+      notifyListeners();
+    }
+    return null;
+  }
+
+  /// 检查云端是否有新内容（不等待用户处理冲突，用于后台或手动“检查更新”）。
+  Future<SyncConflictException?> checkForSyncConflicts(String password) async {
+    try {
+      await syncNow(password);
+      return null;
+    } on SyncConflictException catch (e) {
+      return e;
+    }
   }
 
   // ---------- 数据访问 ----------
@@ -124,6 +208,69 @@ class ChatController extends ChangeNotifier {
     activeConversationId = conv.id;
     unawaited(saveConversation(conv));
     return conv;
+  }
+
+  /// 复制一条对话（包含全部消息与分支），用于备份或创建分支后再修改。
+  Future<Conversation?> duplicateConversation(Conversation conv) async {
+    final now = nowMs();
+    final copy = conv.clone()
+      ..id = newId()
+      ..title = '${conv.title}（副本）'
+      ..createdAt = now
+      ..updatedAt = now;
+    data.conversations.add(copy);
+    await saveConversation(copy);
+    notifyListeners();
+    return copy;
+  }
+
+  /// 在指定对话之后插入一条新对话（同步冲突“创建分支”时使用）。
+  Future<Conversation> addConversationCopy(Conversation source, {String suffix = '（远程分支）'}) async {
+    final now = nowMs();
+    final copy = source.clone()
+      ..id = newId()
+      ..title = '${source.title}$suffix'
+      ..createdAt = now
+      ..updatedAt = now;
+    data.conversations.add(copy);
+    await saveConversation(copy);
+    notifyListeners();
+    return copy;
+  }
+
+  /// 搜索对话（标题 + 消息内容），返回匹配的对话和第一条匹配消息摘要。
+  List<({Conversation conversation, String snippet})> searchConversations(String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return const [];
+    final out = <({Conversation conversation, String snippet})>[];
+    for (final c in conversations) {
+      var hit = '';
+      if (c.title.toLowerCase().contains(q)) {
+        hit = '标题匹配';
+      } else {
+        for (final m in c.messages.reversed) {
+          final text = m.content.toLowerCase();
+          final idx = text.indexOf(q);
+          if (idx >= 0) {
+            final start = (idx - 30).clamp(0, m.content.length);
+            final end = (idx + 60).clamp(0, m.content.length);
+            hit = m.content.substring(start, end).replaceAll('\n', ' ');
+            break;
+          }
+        }
+      }
+      if (hit.isNotEmpty) out.add((conversation: c, snippet: hit));
+    }
+    return out;
+  }
+
+  /// 复制上一条助手回复（如果最后一条不是助手，则找最近一条助手消息）。
+  ChatMessage? lastAssistantMessage(Conversation conv) {
+    final path = conv.activePath();
+    for (final m in path.reversed) {
+      if (m.isAssistant && m.content.trim().isNotEmpty) return m;
+    }
+    return null;
   }
 
   void selectConversation(String? id) {
@@ -266,6 +413,100 @@ class ChatController extends ChangeNotifier {
     }
     await saveConversation(conv);
     await generateReply(conv, provider: provider, model: model);
+  }
+
+  /// 调用生图接口并把图片加入当前对话（作为助手消息的图片附件）。
+  Future<ChatMessage?> generateImage(
+    Conversation conv, {
+    required String prompt,
+    String? referenceImageBase64,
+    String referenceImageMime = 'image/png',
+  }) async {
+    if (prompt.trim().isEmpty) {
+      errorMessage = '生图描述不能为空';
+      notifyListeners();
+      return null;
+    }
+    final settings = data.settings;
+    final key = await secrets.read(SecretStore.imageApiKey) ?? '';
+    if (key.trim().isEmpty) {
+      errorMessage = '请先在「设置 → 生图」中填写 API Key';
+      notifyListeners();
+      return null;
+    }
+    final parent = activeLeaf(conv);
+    final userMsg = ChatMessage(
+      id: newId(),
+      parentId: parent?.id,
+      role: 'user',
+      content: '/生图 ${prompt.trim()}',
+      providerId: conv.providerId,
+      model: conv.model,
+    );
+    conv.messages.add(userMsg);
+    conv.currentLeafId = userMsg.id;
+    final placeholder = ChatMessage(
+      id: newId(),
+      parentId: userMsg.id,
+      role: 'assistant',
+      content: '正在生成图片…',
+      providerId: conv.providerId,
+      model: settings.imageProvider == 'gemini'
+          ? (settings.imageModel.isEmpty
+              ? 'gemini-2.5-flash-image'
+              : settings.imageModel)
+          : (settings.imageModel.isEmpty ? 'gpt-image-1' : settings.imageModel),
+    );
+    conv.messages.add(placeholder);
+    conv.currentLeafId = placeholder.id;
+    await saveConversation(conv);
+    notifyListeners();
+    try {
+      final image = await imageGenerator.generate(
+        provider: settings.imageProvider,
+        apiKey: key,
+        prompt: prompt.trim(),
+        baseUrl: settings.imageBaseUrl,
+        model: settings.imageModel,
+        referenceImageBase64: referenceImageBase64,
+        referenceImageMime: referenceImageMime,
+      );
+      placeholder.content = image.text.trim().isEmpty
+          ? '图片已生成（$prompt）'
+          : image.text.trim();
+      placeholder.attachments = [
+        MessageAttachment(
+          id: newId(),
+          kind: 'image',
+          mime: image.mime,
+          name: 'generated-${placeholder.id}.png',
+          dataBase64: base64Encode(image.bytes),
+          size: image.bytes.length,
+        ),
+      ];
+      placeholder.updatedAt = nowMs();
+      await saveConversation(conv);
+      notifyListeners();
+      return placeholder;
+    } catch (e) {
+      placeholder.error = '$e';
+      placeholder.content = '生图失败';
+      placeholder.updatedAt = nowMs();
+      await saveConversation(conv);
+      errorMessage = '$e';
+      notifyListeners();
+      return placeholder;
+    }
+  }
+
+  /// 从最后一条助手消息里取最近的图片（用于“继续生图 / 参考图”）。
+  MessageAttachment? lastGeneratedImage(Conversation conv) {
+    for (final m in conv.activePath().reversed) {
+      for (final a in m.attachments.reversed) {
+        if (a.isImage && a.dataBase64.isNotEmpty) return a;
+      }
+    }
+    return null;
   }
 
   /// 重新生成：以指定节点（默认当前叶子）为基准创建新的助手分支。
@@ -504,6 +745,9 @@ class ChatController extends ChangeNotifier {
     notifyListeners();
     await store.saveConversation(conv);
 
+    // 取消信号只创建一次，供所有流式请求与工具调用共享（单订阅流不能重复 listen）。
+    final cancelFuture = cancel.stream.first;
+    cancelFuture.ignore();
     final registry = ToolRegistry(
       data,
       anySearch: AnySearchClient(
@@ -516,7 +760,8 @@ class ChatController extends ChangeNotifier {
           messages: [
             {'role': 'user', 'content': prompt},
           ],
-        );
+          cancelSignal: cancelFuture,
+        ).timeout(const Duration(seconds: 60));
         return result.content;
       },
     );
@@ -544,7 +789,7 @@ class ChatController extends ChangeNotifier {
           model: modelName,
           messages: sanitizeApiMessages(apiMessages),
           tools: useAnyTools ? tools : null,
-          cancelSignal: cancel.stream.first,
+          cancelSignal: cancelFuture,
           temperature: conv.temperature,
           topP: conv.topP,
           maxTokens: conv.maxTokens,
@@ -581,11 +826,20 @@ class ChatController extends ChangeNotifier {
           String result;
           var isError = false;
           try {
-            final outcome = await registry.execute(call.name, call.arguments);
+            // 工具调用也受取消与总超时约束，避免网络工具卡住后无法停止。
+            final outcome = await Future.any<ToolOutcome>([
+              registry.execute(call.name, call.arguments),
+              cancelFuture.then<ToolOutcome>(
+                (_) => throw ApiException('已停止生成'),
+              ),
+            ]).timeout(const Duration(seconds: 90));
             result = outcome.text;
             if (outcome.changed) changed = true;
           } catch (e) {
-            result = '工具执行失败：$e';
+            if (e is ApiException && e.message == '已停止生成') rethrow;
+            result = e is TimeoutException
+                ? '工具执行超时（超过 90 秒）：${call.name}'
+                : '工具执行失败：$e';
             isError = true;
           }
           call.result = result;
@@ -876,18 +1130,34 @@ class ChatController extends ChangeNotifier {
     String password, {
     bool silent = false,
     String? backend,
+    Map<String, SyncConflictChoice>? conflictChoices,
   }) async {
-    final result = await syncService.sync(
-      password,
-      backend: backend ?? data.settings.syncBackend,
-      includeApiKeys: data.settings.syncIncludeKeys,
-    );
-    // 同步包中可能包含新的服务商、对话等，重新加载。
-    // 当前页面的 Conversation 对象仍然持有合并前的内存对象，因此把新数据中的
-    // 对话回填到对应实例上，避免页面继续显示旧内容。
-    await reloadFromDisk(keepActiveConversation: true);
-    if (!silent) notifyListeners();
-    return result;
+    if (_syncingNow && conflictChoices == null) {
+      throw SyncException('正在同步，请稍候');
+    }
+    _syncingNow = true;
+    try {
+      final result = await syncService.sync(
+        password,
+        backend: backend ?? data.settings.syncBackend,
+        includeApiKeys: data.settings.syncIncludeKeys,
+        conflictChoices: conflictChoices,
+      );
+      pendingSyncConflict = null;
+      // 只有云端带来了数据（下载并合并）时才需要重新加载本地对象；
+      // 仅上传本地新改动时不必打断当前界面。
+      if (result.downloaded) {
+        await reloadFromDisk(keepActiveConversation: true);
+      }
+      if (!silent) notifyListeners();
+      return result;
+    } on SyncConflictException catch (e) {
+      pendingSyncConflict = e;
+      if (!silent) notifyListeners();
+      rethrow;
+    } finally {
+      _syncingNow = false;
+    }
   }
 
   /// 从磁盘重新读取全部数据；如果当前打开的对话还在，沿用其 ID。
@@ -1092,6 +1362,155 @@ class ChatController extends ChangeNotifier {
     );
     await saveSubscriptionTokens('claude-oauth', tokens);
     return tokens;
+  }
+
+  // ---------- 局域网同步 ----------
+
+  /// 启动局域网主机（同一 Wi-Fi 的设备可连接）。需要同步密码用于解密客户端的包。
+  Future<LanSyncStatus> startLanServer(String password) async {
+    if (password.isEmpty) throw SyncException('请先设置同步密码');
+    if (_lanServer != null) {
+      final status = await _lanServer!.currentStatus();
+      lanStatus = status;
+      notifyListeners();
+      return status;
+    }
+    final server = LanSyncServer(
+      pairingCode: generateLanPairingCode(),
+      port: data.settings.lanSyncPort <= 0 ? 17546 : data.settings.lanSyncPort,
+      getPackBytes: () async {
+        final bytes = await exportPack(
+          password: password,
+          includeApiKeys: data.settings.syncIncludeKeys,
+        );
+        return bytes;
+      },
+      onPutPackBytes: (bytes) async {
+        if (!SyncPack.looksLikePack(bytes)) {
+          throw LanSyncException('收到的数据不是 LiteChat 同步包');
+        }
+        final incoming = await SyncPack.decode(bytes, password);
+        final merged = MergeEngine.merge(data, incoming);
+        await store.saveAll(merged);
+        await reloadFromDisk(keepActiveConversation: true);
+        await syncService.saveBaseline(merged);
+        notifyListeners();
+        return '已合并并保存';
+      },
+    );
+    await server.start();
+    _lanServer = server;
+    data.settings.lanSyncEnabled = true;
+    await saveSettings();
+    final status = await server.currentStatus();
+    lanStatus = status;
+    notifyListeners();
+    return status;
+  }
+
+  Future<void> stopLanServer() async {
+    final server = _lanServer;
+    _lanServer = null;
+    await server?.stop();
+    data.settings.lanSyncEnabled = false;
+    await saveSettings();
+    lanStatus = null;
+    notifyListeners();
+  }
+
+  /// 客户端：从局域网主机拉取、合并，再把合并结果推回主机。
+  Future<String> syncWithLanHost({
+    required String hostUrl,
+    required String pairingCode,
+    required String password,
+  }) async {
+    if (password.isEmpty) throw SyncException('请先设置同步密码');
+    final client = LanSyncClient(baseUrl: hostUrl, pairingCode: pairingCode);
+    try {
+      final remoteBytes = await client.download();
+      if (remoteBytes == null) {
+        throw SyncException('局域网主机上没有同步包');
+      }
+      final incoming = await SyncPack.decode(remoteBytes, password);
+      final local = data;
+      final baseline = await syncService.readBaseline();
+      // 也用云同步的冲突判断方式：有冲突让界面选择。
+      final conflicts = <ConversationConflict>[];
+      for (final c in local.conversations) {
+        final remote = incoming.conversationById(c.id);
+        if (remote == null) continue;
+        final base = baseline[c.id];
+        if (base == null || c.updatedAt <= base || remote.updatedAt <= base) {
+          continue;
+        }
+        final a = jsonEncode(c.toJson()..remove('updatedAt'));
+        final b = jsonEncode(remote.toJson()..remove('updatedAt'));
+        if (a != b) {
+          conflicts.add(
+            ConversationConflict(
+              conversationId: c.id,
+              title: c.title.isEmpty ? '未命名对话' : c.title,
+              localUpdatedAt: c.updatedAt,
+              remoteUpdatedAt: remote.updatedAt,
+              localPreview: _messagePreview(c),
+              remotePreview: _messagePreview(remote),
+              localMessageCount: c.messages.length,
+              remoteMessageCount: remote.messages.length,
+              localHash: a.hashCode.toString(),
+              remoteHash: b.hashCode.toString(),
+            ),
+          );
+        }
+      }
+      if (conflicts.isNotEmpty) {
+        pendingSyncConflict = SyncConflictException(conflicts, (choices) async {
+          final merged = MergeEngine.merge(
+            local,
+            incoming,
+            conversationChoices: {
+              for (final e in choices.entries) e.key: e.value.name,
+            },
+          );
+          await store.saveAll(merged);
+          await reloadFromDisk(keepActiveConversation: true);
+          await syncService.saveBaseline(merged);
+          final pack = await SyncPack.encode(merged, password);
+          await client.upload(pack);
+          notifyListeners();
+          return '已按选择合并并推送回主机';
+        });
+        notifyListeners();
+        throw pendingSyncConflict!;
+      }
+      final merged = MergeEngine.merge(local, incoming);
+      await store.saveAll(merged);
+      await reloadFromDisk(keepActiveConversation: true);
+      await syncService.saveBaseline(merged);
+      final pack = await SyncPack.encode(merged, password);
+      await client.upload(pack);
+      notifyListeners();
+      return '已从局域网主机合并并推送回本地改动';
+    } finally {
+      client.close();
+    }
+  }
+
+  static String _messagePreview(Conversation c) {
+    final leaf = c.messageById(c.currentLeafId) ??
+        (c.messages.isEmpty ? null : c.messages.last);
+    final text = (leaf?.content ?? '').trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (text.isEmpty) return '（没有文本内容）';
+    return text.length > 80 ? '${text.substring(0, 80)}…' : text;
+  }
+
+  /// 应用启动时如果上次开启了局域网主机，则尝试自动启动（需要记住的同步密码）。
+  Future<void> restoreLanServer() async {
+    if (!data.settings.lanSyncEnabled || _lanServer != null) return;
+    final password = await syncService.getSyncPassword();
+    if (password == null || password.isEmpty) return;
+    try {
+      await startLanServer(password);
+    } catch (_) {}
   }
 
   // ---------- OneDrive 登录 ----------

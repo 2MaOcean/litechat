@@ -8,6 +8,7 @@ import '../state.dart';
 import 'chat_page.dart';
 import 'drawer_content.dart';
 import 'settings_page.dart';
+import 'sync_conflict_dialog.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -16,8 +17,54 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final GlobalKey<ScaffoldState> _scaffoldKey = GlobalKey<ScaffoldState>();
+  ChatController? _controller;
+  bool _showingConflict = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_controller?.syncOnResume());
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final controller = context.read<ChatController>();
+    if (!identical(controller, _controller)) {
+      _controller?.removeListener(_onControllerChanged);
+      _controller = controller;
+      controller.addListener(_onControllerChanged);
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _controller?.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  /// 后台自动同步发现冲突时，主动弹出选择对话框。
+  void _onControllerChanged() {
+    if (_showingConflict || !mounted) return;
+    final pending = _controller?.pendingSyncConflict;
+    if (pending == null) return;
+    _showingConflict = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      await showSyncConflictDialog(context, _controller!, pending);
+      _showingConflict = false;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {

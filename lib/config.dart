@@ -12,11 +12,21 @@ const String kBuiltInOneDriveTenant = String.fromEnvironment(
   defaultValue: 'common',
 );
 
-/// 取最终使用的 OneDrive 客户端 ID：用户在该设备填写过的值优先，否则用内置值。
+/// 公开的 OneDrive CLI 客户端 ID（abraunegg/onedrive 项目默认使用的应用，
+/// 已注册 http://localhost/callback 重定向与设备码流，scope 包含
+/// Files.ReadWrite.AppFolder）。它不是机密，可以在公共客户端流程中使用；
+/// 属于第三方应用，可能随时被其所有者修改或停用。
+const String kPublicOneDriveClientId =
+    'd50ca740-c83f-4d1b-b616-12c519384f0c';
+
+/// 取最终使用的 OneDrive 客户端 ID：用户在该设备填写过的值优先，
+/// 其次构建时注入的值，最后回退到公开的 onedrive CLI 应用。
 String effectiveOneDriveClientId(String configured) {
   final value = configured.trim();
   if (value.isNotEmpty) return value;
-  return kBuiltInOneDriveClientId.trim();
+  final builtIn = kBuiltInOneDriveClientId.trim();
+  if (builtIn.isNotEmpty) return builtIn;
+  return kPublicOneDriveClientId;
 }
 
 String effectiveOneDriveTenant(String configured) {
@@ -27,4 +37,4 @@ String effectiveOneDriveTenant(String configured) {
       : kBuiltInOneDriveTenant.trim();
 }
 
-bool get hasBuiltInOneDriveApp => kBuiltInOneDriveClientId.trim().isNotEmpty;
+bool get hasBuiltInOneDriveApp => true;

@@ -105,6 +105,13 @@ class AppSettings {
     this.contextAutoCompressChars = 32000,
     this.voiceAutoSpeak = false,
     this.voiceAutoSend = true,
+    this.autoSyncIntervalSeconds = 20,
+    this.lanSyncPort = 17546,
+    this.imageProvider = 'gemini',
+    this.imageBaseUrl = '',
+    this.imageModel = '',
+    this.lanSyncEnabled = false,
+    this.lanServerUrl = '',
   }) : updatedAt = updatedAt ?? nowMs(),
        providers = providers ?? <Provider>[];
 
@@ -137,6 +144,21 @@ class AppSettings {
   bool voiceAutoSpeak;
   bool voiceAutoSend;
 
+  /// 开启自动同步后，后台轮询云端的间隔（秒）；0 表示只在启动时同步一次。
+  int autoSyncIntervalSeconds;
+
+  /// 局域网同步服务的端口。
+  int lanSyncPort;
+
+  /// 生图：gemini / openai（OpenAI 兼容 images 接口）。
+  String imageProvider;
+  String imageBaseUrl;
+  String imageModel;
+
+  /// 局域网同步：是否作为主机启动 HTTP 服务；以及客户端使用的主机地址。
+  bool lanSyncEnabled;
+  String lanServerUrl;
+
   factory AppSettings.fromJson(Map<String, dynamic> j) => AppSettings(
     schema: _int(j['schema'], 1),
     updatedAt: _int(j['updatedAt'], nowMs()),
@@ -167,6 +189,13 @@ class AppSettings {
     contextAutoCompressChars: _int(j['contextAutoCompressChars'], 32000),
     voiceAutoSpeak: _bool(j['voiceAutoSpeak']),
     voiceAutoSend: _bool(j['voiceAutoSend'], true),
+    autoSyncIntervalSeconds: _int(j['autoSyncIntervalSeconds'], 20),
+    lanSyncPort: _int(j['lanSyncPort'], 17546),
+    imageProvider: _str(j['imageProvider'], 'gemini'),
+    imageBaseUrl: _str(j['imageBaseUrl']),
+    imageModel: _str(j['imageModel']),
+    lanSyncEnabled: _bool(j['lanSyncEnabled']),
+    lanServerUrl: _str(j['lanServerUrl']),
   );
 
   Map<String, dynamic> toJson() => {
@@ -190,6 +219,13 @@ class AppSettings {
     'contextAutoCompressChars': contextAutoCompressChars,
     'voiceAutoSpeak': voiceAutoSpeak,
     'voiceAutoSend': voiceAutoSend,
+    'autoSyncIntervalSeconds': autoSyncIntervalSeconds,
+    'lanSyncPort': lanSyncPort,
+    'imageProvider': imageProvider,
+    'imageBaseUrl': imageBaseUrl,
+    'imageModel': imageModel,
+    'lanSyncEnabled': lanSyncEnabled,
+    'lanServerUrl': lanServerUrl,
   };
 
   AppSettings clone() => AppSettings.fromJson(toJson());

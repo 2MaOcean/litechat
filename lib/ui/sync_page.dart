@@ -11,6 +11,8 @@ import '../config.dart';
 import '../secrets.dart';
 import '../sync_pack.dart';
 import '../state.dart';
+import 'sync_conflict_dialog.dart';
+import '../sync/conflict.dart';
 import '../sync/onedrive_auth.dart';
 import '../sync/onedrive_web.dart';
 import 'common.dart';
@@ -38,6 +40,12 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
   String _status = '';
   bool _oneDriveSignedIn = false;
   bool _rememberPassword = true;
+  final TextEditingController _lanHost = TextEditingController();
+  final TextEditingController _lanCode = TextEditingController();
+  bool _lanClientBusy = false;
+  String _lanClientStatus = '';
+  String? _lanHostAddress;
+  String _lanPairingCode = '';
 
   DeviceCodeInfo? _deviceCode;
   bool _loggingIn = false;
@@ -69,10 +77,12 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
     _clientId.text = s.oneDriveClientId;
     _tenant.text = s.oneDriveTenant;
     _rememberPassword = s.rememberSyncPassword;
+    _lanHost.text = s.lanServerUrl;
     final saved = await controller.secrets.read(SecretStore.syncPasswordKey);
     if (saved != null) {
       _syncPassword.text = saved;
     }
+    unawaited(_refreshLanStatus());
     final signed = await controller.isOneDriveSignedIn();
     if (mounted) {
       setState(() => _oneDriveSignedIn = signed);
@@ -88,6 +98,8 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
     _webDavUser.dispose();
     _webDavPassword.dispose();
     _fileName.dispose();
+    _lanHost.dispose();
+    _lanCode.dispose();
     _clientId.dispose();
     _tenant.dispose();
     _syncPassword.dispose();
@@ -147,6 +159,102 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
     await _sync();
   }
 
+  Future<void> _refreshLanStatus() async {
+    final c = _controller;
+    final status = c.lanStatus;
+    if (status != null && status.running) {
+      if (mounted) {
+        setState(() {
+          _lanHostAddress = status.addresses.isEmpty
+              ? null
+              : status.addresses.first;
+          _lanPairingCode = status.pairingCode;
+        });
+      }
+    }
+  }
+
+  Future<void> _startLanServer() async {
+    final password = _syncPassword.text;
+    if (password.isEmpty) {
+      showToast(context, '请先填写同步密码', error: true);
+      return;
+    }
+    try {
+      final status = await _controller.startLanServer(password);
+      if (!mounted) return;
+      setState(() {
+        _lanHostAddress = status.addresses.isEmpty
+            ? null
+            : status.addresses.first;
+        _lanPairingCode = status.pairingCode;
+      });
+      showToast(context, '局域网同步已开启');
+    } catch (e) {
+      if (mounted) showToast(context, '启动失败：$e', error: true);
+    }
+  }
+
+  Future<void> _stopLanServer() async {
+    await _controller.stopLanServer();
+    if (!mounted) return;
+    setState(() {
+      _lanHostAddress = null;
+      _lanPairingCode = '';
+    });
+  }
+
+  Future<void> _syncWithLanHost() async {
+    final password = _syncPassword.text;
+    if (password.isEmpty) {
+      showToast(context, '请先填写同步密码', error: true);
+      return;
+    }
+    final host = _lanHost.text.trim();
+    if (host.isEmpty) {
+      showToast(context, '请填写主机地址，例如 192.168.1.5:17546', error: true);
+      return;
+    }
+    final code = _lanCode.text.trim();
+    if (code.isEmpty) {
+      showToast(context, '请输入主机上显示的配对码', error: true);
+      return;
+    }
+    setState(() {
+      _lanClientBusy = true;
+      _lanClientStatus = '正在连接局域网主机…';
+    });
+    try {
+      final msg = await _controller.syncWithLanHost(
+        hostUrl: host,
+        pairingCode: code,
+        password: password,
+      );
+      if (!mounted) return;
+      setState(() {
+        _lanClientBusy = false;
+        _lanClientStatus = msg;
+      });
+      showToast(context, msg);
+    } on SyncConflictException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _lanClientBusy = false;
+        _lanClientStatus = '有 ${e.conflicts.length} 个对话冲突，等待你选择';
+      });
+      await showSyncConflictDialog(context, _controller, e);
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _lanClientBusy = false;
+        _lanClientStatus = '失败：$e';
+      });
+      showToast(context, '$e', error: true);
+    } finally {
+      if (mounted) setState(() => _lanClientBusy = false);
+    }
+  }
+
   Future<void> _sync() async {
     final password = _syncPassword.text;
     if (password.isEmpty) {
@@ -165,6 +273,13 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
         _status = result.describe();
       });
       showToast(context, result.describe());
+    } on SyncConflictException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _syncing = false;
+        _status = '有 ${e.conflicts.length} 个对话发生冲突，等待你选择';
+      });
+      await showSyncConflictDialog(context, _controller, e);
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -654,13 +769,42 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
           ),
           SwitchListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 16),
-            title: const Text('启动时自动同步'),
-            subtitle: const Text('需要已记住同步密码'),
+            title: const Text('自动同步'),
+            subtitle: const Text('启动时同步一次，并在后台定时检查云端更新（需要已记住同步密码）'),
             value: s.autoSync,
             onChanged: (v) async {
               c.data.settings.autoSync = v;
               await c.saveSettings();
+              c.restartAutoSyncTimer();
               setState(() {});
+            },
+          ),
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+            title: const Text('自动同步检查间隔'),
+            subtitle: Text(
+              s.autoSyncIntervalSeconds <= 0
+                  ? '只在启动时同步一次'
+                  : '每 ${s.autoSyncIntervalSeconds} 秒检查云端是否有更新',
+            ),
+            onTap: () async {
+              final text = await textInputDialog(
+                context,
+                title: '自动同步检查间隔（秒）',
+                description: '填 0 表示只在启动时同步一次。太频繁可能增加耗电和云端请求。',
+                initial: '${s.autoSyncIntervalSeconds}',
+                confirmText: '保存',
+              );
+              if (text == null) return;
+              final value = int.tryParse(text.trim());
+              if (value == null || value < 0) {
+                if (context.mounted) showToast(context, '请输入非负整数', error: true);
+                return;
+              }
+              c.data.settings.autoSyncIntervalSeconds = value;
+              await c.saveSettings();
+              c.restartAutoSyncTimer();
+              if (mounted) setState(() {});
             },
           ),
           if (_status.isNotEmpty)
@@ -709,6 +853,154 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
               ),
             ),
           ],
+          const SectionTitle(
+            '局域网同步',
+            subtitle: '同一 Wi-Fi 下直接互传加密同步包（类似 zynkbot 的局域网配对）',
+          ),
+          SettingCard(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '传输的是 .lcpk 密文，解密仍需要同步密码；配对码只用于阻止局域网内其他设备随意拉取。',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  if (!c.lanServerRunning)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.wifi_tethering_rounded),
+                      title: const Text('作为主机开启局域网同步'),
+                      subtitle: const Text('需要当前设备与另一端在同一 Wi-Fi，且已填写同步密码'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: _startLanServer,
+                    )
+                  else ...[
+                    TextButton.icon(
+                      onPressed: _refreshLanStatus,
+                      icon: const Icon(Icons.refresh_rounded, size: 16),
+                      label: const Text('刷新主机地址'),
+                    ),
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: theme.colorScheme.surfaceContainerHighest
+                            .withValues(alpha: 0.5),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Icon(
+                                Icons.wifi_tethering_rounded,
+                                size: 18,
+                                color: theme.colorScheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              const Text('局域网同步已开启'),
+                              const Spacer(),
+                              TextButton(
+                                onPressed: _stopLanServer,
+                                child: const Text('关闭'),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 4),
+                          if (_lanHostAddress == null)
+                            Text(
+                              '没有检测到局域网 IPv4 地址，请检查 Wi-Fi 连接。',
+                              style: theme.textTheme.bodySmall,
+                            )
+                          else
+                            SelectableText(
+                              '主机地址：$_lanHostAddress:${c.lanStatus?.port ?? 17546}\n'
+                              '配对码：$_lanPairingCode',
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                height: 1.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          const SizedBox(height: 6),
+                          Text(
+                            '在另一台设备的「局域网同步 → 连接主机」里填写上面的地址和配对码，并输入相同的同步密码。'
+                            '连接后会把两端的同步包合并，主机收到的改动会立即保存。',
+                            style: theme.textTheme.bodySmall?.copyWith(
+                              color: theme.colorScheme.onSurfaceVariant,
+                              height: 1.45,
+                            ),
+                          ),
+                          if (c.lanStatus != null &&
+                              c.lanStatus!.addresses.length > 1) ...[
+                            const SizedBox(height: 6),
+                            Text(
+                              '其他可用地址：${c.lanStatus!.addresses.skip(1).map((a) => '$a:${c.lanStatus!.port}').join('、')}',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ],
+                  const Divider(height: 24),
+                  const Text('连接局域网主机'),
+                  const SizedBox(height: 6),
+                  TextField(
+                    controller: _lanHost,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                      labelText: '主机地址',
+                      hintText: '例如 192.168.1.5:17546',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _lanCode,
+                    keyboardType: TextInputType.number,
+                    maxLength: 6,
+                    decoration: const InputDecoration(
+                      labelText: '配对码',
+                      hintText: '主机屏幕上显示的 6 位数字',
+                      counterText: '',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      FilledButton.icon(
+                        onPressed: _lanClientBusy ? null : _syncWithLanHost,
+                        icon: _lanClientBusy
+                            ? const SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.sync_alt_rounded, size: 18),
+                        label: Text(_lanClientBusy ? '连接中…' : '连接并同步'),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          _lanClientStatus,
+                          style: theme.textTheme.bodySmall,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
           const SectionTitle(
             '手动导入导出',
             subtitle: '导出 .lcpk 加密包或明文 ZIP（多 JSON 文件），或从文件导入',
@@ -850,8 +1142,10 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
                   ),
                 ] else
                   Text(
-                    '使用 LiteChat 内置的 OneDrive 应用登录，无需填写客户端 ID。\n'
-                    '登录后数据保存在你的 OneDrive 应用专用文件夹（AppFolder）中。',
+                    '无需填写客户端 ID：使用公开的 onedrive CLI 应用（公共客户端）登录，'
+                    '已注册设备码与 localhost 回调。点击「网页登录」或「设备码登录」即可。\n'
+                    '数据保存在 OneDrive 应用专用文件夹（AppFolder）中。它属于第三方公开应用，'
+                    '可能随时被其所有者变更；如需更稳定，可在构建时用 --dart-define 注入自己的 ID。',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                       height: 1.55,

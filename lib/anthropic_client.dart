@@ -310,7 +310,9 @@ class AnthropicMessagesClient {
     }).catchError((Object _) {});
     StreamSubscription<List<int>>? sub;
     try {
-      final res = await _client.send(request);
+      final res = await _client
+          .send(request)
+          .timeout(const Duration(seconds: 60));
       if (res.statusCode < 200 || res.statusCode >= 300) {
         final text = await ResBytes.read(res.stream);
         throw ApiException(

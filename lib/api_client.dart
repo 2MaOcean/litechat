@@ -170,7 +170,10 @@ class ChatApiClient {
       final req = http.Request('POST', Uri.parse(url));
       req.headers.addAll(_headers(provider));
       req.body = jsonEncode(body);
-      final res = await requestClient.send(req);
+      // 建立连接与等待响应头最多 60 秒；用户停止时立即中断。
+      final res = await requestClient
+          .send(req)
+          .timeout(const Duration(seconds: 60));
       if (res.statusCode < 200 || res.statusCode >= 300) {
         final text = await ResBytes.read(res.stream);
         throw ApiException(

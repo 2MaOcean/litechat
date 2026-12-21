@@ -24,6 +24,8 @@ class SecretStore {
   static const String anySearchKey = 'anysearch_api_key';
   static const String openAiOAuthKey = 'openai_oauth_tokens';
   static const String claudeOAuthKey = 'claude_oauth_tokens';
+  static const String imageApiKey = 'image_api_key';
+  static const String syncBaselineKey = 'sync_baseline';
 
   File get _fallbackFile => File(p.join(dir.path, 'secrets.json'));
 

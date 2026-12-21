@@ -1065,6 +1065,7 @@ class ToolRegistry {
         final response = await any.search(
           query: query,
           maxResults: maxResults,
+          timeoutSeconds: 25,
           tag: args['tag'] as String?,
           params: args['params'] is Map
               ? (args['params'] as Map).map((k, v) => MapEntry(k.toString(), v))
@@ -1101,7 +1102,7 @@ class ToolRegistry {
     });
     final res = await _http
         .get(uri, headers: {'User-Agent': _webUserAgent})
-        .timeout(const Duration(seconds: 30));
+        .timeout(const Duration(seconds: 20));
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw ToolException('Bing 搜索失败（HTTP ${res.statusCode}）');
     }
@@ -1224,23 +1225,26 @@ class ToolRegistry {
     }
     final sources = response.results;
     // 搜索可能不返回正文；对正文过短的结果尽量抓取清洗后的网页内容。
-    final contents = <String>[];
-    for (var i = 0; i < sources.length; i++) {
-      var content = sources[i].content;
-      if (content.length < 400 && i < 3) {
-        try {
-          final extracted = await any
-              .extract(url: sources[i].url)
-              .timeout(const Duration(seconds: 20));
-          if (extracted.content.length > content.length) {
-            content = extracted.content;
+    // 并发抓取正文过短的前三条，单条有超时上限，不会串行卡住。
+    final contents = await Future.wait([
+      for (var i = 0; i < sources.length; i++)
+        () async {
+          var content = sources[i].content;
+          if (content.length < 400 && i < 3) {
+            try {
+              final extracted = await any
+                  .extract(url: sources[i].url, timeoutSeconds: 12)
+                  .timeout(const Duration(seconds: 12));
+              if (extracted.content.length > content.length) {
+                content = extracted.content;
+              }
+            } catch (_) {
+              // 抓取失败时保留搜索返回的摘要/正文。
+            }
           }
-        } catch (_) {
-          // 抓取失败时保留搜索返回的摘要/正文。
-        }
-      }
-      contents.add(content);
-    }
+          return content;
+        }(),
+    ]);
     final sourceBuffer = StringBuffer();
     for (var i = 0; i < sources.length; i++) {
       final r = sources[i];

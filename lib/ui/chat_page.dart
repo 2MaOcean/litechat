@@ -1,6 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:archive/archive.dart';
+import 'package:file_picker/file_picker.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -36,6 +40,7 @@ class _ChatPageState extends State<ChatPage> {
   ChatController? _voiceController;
   bool _wasGenerating = false;
   String? _spokenMessageId;
+  bool _imageBusy = false;
   final List<MessageAttachment> _pending = [];
   bool _listening = false;
   bool _recording = false;
@@ -150,6 +155,48 @@ class _ChatPageState extends State<ChatPage> {
     }
   }
 
+  Future<void> _generateImage() async {
+    final conv = widget.conversation;
+    if (conv == null || _imageBusy) return;
+    final controller = context.read<ChatController>();
+    if (controller.generating || controller.isGenerating(conv.id)) {
+      showToast(context, '正在生成回复，请先停止', error: true);
+      return;
+    }
+    final prompt = await textInputDialog(
+      context,
+      title: '生成图片',
+      description:
+          '描述你想要的画面。会使用「设置 → 生图」中的接口与 Key；生成的图片会保存到当前对话。',
+      hint: '例如：一只戴宇航员头盔的橘猫，水彩风格',
+      requiredField: true,
+      confirmText: '生成',
+      maxLines: 4,
+    );
+    if (prompt == null || !mounted) return;
+    // 如果对话里已有图片，可作为参考图（仅 Gemini 原生接口支持）。
+    MessageAttachment? ref;
+    if (controller.data.settings.imageProvider == 'gemini') {
+      ref = controller.lastGeneratedImage(conv);
+    }
+    setState(() => _imageBusy = true);
+    try {
+      await controller.generateImage(
+        conv,
+        prompt: prompt.trim(),
+        referenceImageBase64: ref?.dataBase64,
+        referenceImageMime: ref?.mime ?? 'image/png',
+      );
+      if (!mounted) return;
+      if (controller.errorMessage != null) {
+        showToast(context, controller.errorMessage!, error: true);
+        controller.errorMessage = null;
+      }
+    } finally {
+      if (mounted) setState(() => _imageBusy = false);
+    }
+  }
+
   Future<void> _toggleListening() async {
     if (_listening) {
       await _voice.stopListening();
@@ -254,6 +301,32 @@ class _ChatPageState extends State<ChatPage> {
     final text = _input.text.trim();
     if (text.isEmpty && _pending.isEmpty) return;
     final controller = context.read<ChatController>();
+    if (text.startsWith('/生图 ') && _pending.isEmpty) {
+      final prompt = text.substring(4).trim();
+      if (prompt.isEmpty) return;
+      _input.clear();
+      setState(() {});
+      MessageAttachment? ref;
+      if (controller.data.settings.imageProvider == 'gemini') {
+        ref = controller.lastGeneratedImage(conv);
+      }
+      setState(() => _imageBusy = true);
+      try {
+        await controller.generateImage(
+          conv,
+          prompt: prompt,
+          referenceImageBase64: ref?.dataBase64,
+          referenceImageMime: ref?.mime ?? 'image/png',
+        );
+        if (controller.errorMessage != null && mounted) {
+          showToast(context, controller.errorMessage!, error: true);
+          controller.errorMessage = null;
+        }
+      } finally {
+        if (mounted) setState(() => _imageBusy = false);
+      }
+      return;
+    }
     if (controller.generating) {
       showToast(context, '正在生成回复，请先停止', error: true);
       return;
@@ -403,6 +476,24 @@ class _ChatPageState extends State<ChatPage> {
                 ),
               ),
               PopupMenuItem(
+                value: 'duplicate',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.copy_all_rounded, size: 20),
+                  title: const Text('复制对话'),
+                ),
+              ),
+              PopupMenuItem(
+                value: 'export',
+                child: ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.file_download_outlined, size: 20),
+                  title: const Text('导出 Markdown'),
+                ),
+              ),
+              PopupMenuItem(
                 value: 'clear',
                 child: ListTile(
                   dense: true,
@@ -484,6 +575,7 @@ class _ChatPageState extends State<ChatPage> {
             onAttach: _showAttachMenu,
             onVoice: _toggleListening,
             onRecord: _toggleRecording,
+            onImage: _generateImage,
             listening: _listening,
             recording: _recording,
             pending: _pending,
@@ -493,6 +585,94 @@ class _ChatPageState extends State<ChatPage> {
         ],
       ),
     );
+  }
+
+  Future<void> _exportMarkdown(
+    ChatController controller,
+    Conversation conv,
+  ) async {
+    final path = conv.activePath();
+    final buffer = StringBuffer()
+      ..writeln('# ${conv.title}')
+      ..writeln();
+    for (final m in path) {
+      if (m.isTool) continue;
+      final role = m.isUser ? '用户' : '助手';
+      buffer.writeln('## $role');
+      buffer.writeln();
+      if (m.content.trim().isNotEmpty) {
+        buffer.writeln(m.content.trim());
+        buffer.writeln();
+      }
+      if (m.reasoning.trim().isNotEmpty) {
+        buffer.writeln('<details><summary>思考过程</summary>');
+        buffer.writeln();
+        buffer.writeln(m.reasoning.trim());
+        buffer.writeln();
+        buffer.writeln('</details>');
+        buffer.writeln();
+      }
+    }
+    // 把图片附件也写入，便于离线阅读。
+    final images = <String, String>{};
+    var hasImage = false;
+    for (final m in path) {
+      for (final a in m.attachments) {
+        if (a.isImage && a.dataBase64.isNotEmpty) hasImage = true;
+      }
+    }
+    if (hasImage) {
+      buffer.writeln('---');
+      var index = 0;
+      for (final m in path) {
+        for (final a in m.attachments) {
+          if (!a.isImage || a.dataBase64.isEmpty) continue;
+          index++;
+          final ext = a.mime.contains('png')
+              ? 'png'
+              : a.mime.contains('webp')
+              ? 'webp'
+              : 'jpg';
+          images['image-$index.$ext'] = a.dataBase64;
+          buffer.writeln();
+          buffer.writeln('![image-$index.$ext](image-$index.$ext)');
+        }
+      }
+    }
+    final text = buffer.toString();
+    try {
+      if (images.isEmpty) {
+        final uri = await FilePicker.saveFile(
+          fileName: '${_safeFileName(conv.title)}.md',
+          bytes: Uint8List.fromList(utf8.encode(text)),
+          mimeType: 'text/markdown',
+        );
+        if (uri != null && mounted) showToast(context, '已导出 Markdown');
+        return;
+      }
+      // 有图片时打包成 zip（附件内联）。
+      final archive = Archive();
+      final mdBytes = utf8.encode(text);
+      archive.addFile(ArchiveFile('chat.md', mdBytes.length, mdBytes));
+      for (final e in images.entries) {
+        final bytes = base64Decode(e.value);
+        archive.addFile(ArchiveFile(e.key, bytes.length, bytes));
+      }
+      final zip = ZipEncoder().encodeBytes(archive);
+      final uri = await FilePicker.saveFile(
+        fileName: '${_safeFileName(conv.title)}.zip',
+        bytes: Uint8List.fromList(zip),
+        mimeType: 'application/zip',
+      );
+      if (uri != null && mounted) showToast(context, '已导出 ZIP（Markdown + 图片）');
+    } catch (e) {
+      if (mounted) showToast(context, '导出失败：$e', error: true);
+    }
+  }
+
+  static String _safeFileName(String title) {
+    final cleaned = title.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_').trim();
+    return cleaned.isEmpty ? 'litechat' : cleaned;
   }
 
   Future<void> _onConversationAction(String action) async {
@@ -507,6 +687,15 @@ class _ChatPageState extends State<ChatPage> {
           initial: conv.title,
         );
         if (name != null) await controller.renameConversation(conv, name);
+        break;
+      case 'duplicate':
+        final copy = await controller.duplicateConversation(conv);
+        if (copy != null && mounted) {
+          showToast(context, '已创建副本「${copy.title}」');
+        }
+        break;
+      case 'export':
+        await _exportMarkdown(controller, conv);
         break;
       case 'clear':
         if (await confirmDialog(
@@ -1310,6 +1499,7 @@ class _Composer extends StatefulWidget {
     required this.onAttach,
     required this.onVoice,
     required this.onRecord,
+    required this.onImage,
     required this.listening,
     required this.recording,
     required this.pending,
@@ -1327,6 +1517,7 @@ class _Composer extends StatefulWidget {
   final VoidCallback onAttach;
   final VoidCallback onVoice;
   final VoidCallback onRecord;
+  final VoidCallback onImage;
   final bool listening;
   final bool recording;
   final List<MessageAttachment> pending;
@@ -1518,6 +1709,11 @@ class _ComposerState extends State<_Composer> {
                   onPressed: widget.generating || widget.listening
                       ? null
                       : widget.onRecord,
+                ),
+                IconButton(
+                  tooltip: '生成图片（/生图 描述）',
+                  icon: const Icon(Icons.image_outlined),
+                  onPressed: widget.generating ? null : widget.onImage,
                 ),
                 const SizedBox(width: 2),
                 Expanded(
