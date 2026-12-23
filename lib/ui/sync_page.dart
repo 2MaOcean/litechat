@@ -40,6 +40,9 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
   String _status = '';
   bool _oneDriveSignedIn = false;
   bool _rememberPassword = true;
+  bool _hasSyncPassword = false;
+  bool _hasWebDavPassword = false;
+  bool _editingWebDavPassword = false;
   final TextEditingController _lanHost = TextEditingController();
   final TextEditingController _lanCode = TextEditingController();
   bool _lanClientBusy = false;
@@ -79,14 +82,26 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
     _rememberPassword = s.rememberSyncPassword;
     _lanHost.text = s.lanServerUrl;
     final saved = await controller.secrets.read(SecretStore.syncPasswordKey);
-    if (saved != null) {
-      _syncPassword.text = saved;
-    }
+    // 已保存的密码不回显到输入框，只用于同步时自动读取。
+    final davPassword = await controller.secrets.read(
+      SecretStore.webDavPasswordKey,
+    );
     unawaited(_refreshLanStatus());
     final signed = await controller.isOneDriveSignedIn();
     if (mounted) {
-      setState(() => _oneDriveSignedIn = signed);
+      setState(() {
+        _oneDriveSignedIn = signed;
+        _hasSyncPassword = saved != null && saved.isNotEmpty;
+        _hasWebDavPassword = davPassword != null && davPassword.isNotEmpty;
+      });
     }
+  }
+
+  /// 当前可用的同步密码：输入框优先，其次使用已记住的密码。
+  Future<String> _resolveSyncPassword() async {
+    if (_syncPassword.text.isNotEmpty) return _syncPassword.text;
+    if (!_rememberPassword) return '';
+    return await _controller.syncService.getSyncPassword() ?? '';
   }
 
   @override
@@ -123,16 +138,23 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
     if (_webDavPassword.text.isNotEmpty) {
       await c.secrets.write(SecretStore.webDavPasswordKey, _webDavPassword.text);
       _webDavPassword.clear();
+      _hasWebDavPassword = true;
+      _editingWebDavPassword = false;
     }
     if (_syncPassword.text.isNotEmpty) {
       await c.syncService.saveSyncPassword(
         _syncPassword.text,
         remember: _rememberPassword,
       );
+      if (_rememberPassword) _hasSyncPassword = true;
     } else if (!_rememberPassword) {
       await c.secrets.delete(SecretStore.syncPasswordKey);
+      _hasSyncPassword = false;
     }
-    if (mounted) showToast(context, '同步设置已保存');
+    if (mounted) {
+      setState(() {});
+      showToast(context, '同步设置已保存');
+    }
   }
 
   Future<void> _saveSecretsAndSync() async {
@@ -149,8 +171,10 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
     await c.saveSettings();
     if (_webDavPassword.text.isNotEmpty) {
       await c.secrets.write(SecretStore.webDavPasswordKey, _webDavPassword.text);
+      _hasWebDavPassword = true;
+      _editingWebDavPassword = false;
     }
-    final password = _syncPassword.text;
+    final password = await _resolveSyncPassword();
     if (password.isEmpty) {
       showToast(context, '请先设置同步密码', error: true);
       return;
@@ -175,7 +199,7 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
   }
 
   Future<void> _startLanServer() async {
-    final password = _syncPassword.text;
+    final password = await _resolveSyncPassword();
     if (password.isEmpty) {
       showToast(context, '请先填写同步密码', error: true);
       return;
@@ -205,7 +229,7 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
   }
 
   Future<void> _syncWithLanHost() async {
-    final password = _syncPassword.text;
+    final password = await _resolveSyncPassword();
     if (password.isEmpty) {
       showToast(context, '请先填写同步密码', error: true);
       return;
@@ -256,7 +280,7 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
   }
 
   Future<void> _sync() async {
-    final password = _syncPassword.text;
+    final password = await _resolveSyncPassword();
     if (password.isEmpty) {
       showToast(context, '请先设置同步密码', error: true);
       return;
@@ -351,16 +375,10 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
       _status = 'OneDrive 登录成功';
     });
     showToast(context, 'OneDrive 登录成功');
-    if (_syncPassword.text.isNotEmpty) {
-      // 登录后自动识别云端同步包并立即同步
+    final saved = await _controller.syncService.getSyncPassword();
+    if (_syncPassword.text.isNotEmpty || (saved != null && saved.isNotEmpty)) {
+      // 登录后自动识别云端版本库并立即同步
       await _sync();
-    } else {
-      // 如果没有填写密码，尝试读取已记住的同步密码
-      final saved = await _controller.syncService.getSyncPassword();
-      if (saved != null && saved.isNotEmpty && mounted) {
-        _syncPassword.text = saved;
-        await _sync();
-      }
     }
   }
 
@@ -506,7 +524,7 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
 
   Future<void> _export({required bool plain}) async {
     final c = _controller;
-    final password = _syncPassword.text;
+    final password = await _resolveSyncPassword();
     if (!plain && password.isEmpty) {
       showToast(context, '请先填写同步密码', error: true);
       return;
@@ -587,7 +605,7 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
         bytes[2] == 0x50 &&
         bytes[3] == 0x4b;
     if (isEncrypted) {
-      password = _syncPassword.text;
+      password = await _resolveSyncPassword();
       if (password.isEmpty) {
         password = await textInputDialog(
           context,
@@ -663,7 +681,7 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
         children: [
           const SectionTitle(
             '同步方式',
-            subtitle: '两个方式使用同一个 .lcpk 加密同步包，可互换使用',
+            subtitle: '两种方式共用同一份加密版本库（manifest + 单文件密文），可互换使用',
           ),
           SettingCard(
             child: Padding(
@@ -692,17 +710,37 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
             ),
           ),
           if (!oneDrive) _webDavSection(context) else _oneDriveSection(context),
-          const SectionTitle('同步密码', subtitle: '同步包用这个密码加密（PBKDF2 + AES-256-GCM），请牢记'),
+          const SectionTitle('同步密码', subtitle: '每个同步文件单独加密（PBKDF2 + AES-256-GCM），请牢记'),
           SettingCard(
             child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
               child: Column(
                 children: [
+                  if (_hasSyncPassword)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.key_rounded),
+                      title: const Text('同步密码已记住'),
+                      subtitle: const Text('已保存在本机 key.json，不再显示内容；输入新密码可替换'),
+                      trailing: IconButton(
+                        tooltip: '清除记住的密码',
+                        icon: const Icon(Icons.delete_outline_rounded),
+                        onPressed: () async {
+                          await c.secrets.delete(SecretStore.syncPasswordKey);
+                          if (mounted) {
+                            setState(() => _hasSyncPassword = false);
+                            showToast(context, '已清除记住的同步密码');
+                          }
+                        },
+                      ),
+                    ),
                   TextField(
                     controller: _syncPassword,
                     obscureText: !_showSyncPassword,
+                    autocorrect: false,
+                    enableSuggestions: false,
                     decoration: InputDecoration(
-                      labelText: '同步密码',
+                      labelText: _hasSyncPassword ? '新的同步密码（留空沿用已记住的）' : '同步密码',
                       hintText: '至少 6 位，所有设备保持一致',
                       suffixIcon: IconButton(
                         icon: Icon(
@@ -719,14 +757,14 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('在此设备记住密码'),
-                    subtitle: const Text('保存在系统安全存储中；关闭后每次同步都要输入'),
+                    subtitle: const Text('保存在本机 key.json 中；关闭后每次同步都要输入'),
                     value: _rememberPassword,
                     onChanged: (v) => setState(() => _rememberPassword = v),
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text('同步包包含 API Key'),
-                    subtitle: const Text('换设备后无需重填 Key；关闭后更安全，但需要重新填写'),
+                    title: const Text('同步版本库包含 API Key'),
+                    subtitle: const Text('把 key.json 中的 API Key 随版本库加密同步；关闭后换设备需重新填写'),
                     value: s.syncIncludeKeys,
                     onChanged: (v) async {
                       c.data.settings.syncIncludeKeys = v;
@@ -855,7 +893,7 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
           ],
           const SectionTitle(
             '局域网同步',
-            subtitle: '同一 Wi-Fi 下直接互传加密同步包（类似 zynkbot 的局域网配对）',
+            subtitle: '同一 Wi-Fi 下直接互传加密数据（类似 zynkbot 的局域网配对）',
           ),
           SettingCard(
             child: Padding(
@@ -864,7 +902,7 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '传输的是 .lcpk 密文，解密仍需要同步密码；配对码只用于阻止局域网内其他设备随意拉取。',
+                    '传输的是加密同步数据，解密仍需要同步密码；配对码只用于阻止局域网内其他设备随意拉取。',
                     style: theme.textTheme.bodySmall?.copyWith(
                       color: theme.colorScheme.onSurfaceVariant,
                     ),
@@ -1042,8 +1080,9 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Text(
-              '同步包里包含：settings.json（服务商、人设设置、回答要求）、personas.json、memory.json、files.json、tombstones.json、conversations/<id>.json。'
-              '合并按更新时间取新，并使用删除标记防止已删除的对话在别的设备上复活。',
+              '云端版本库（类似 git）：manifest.json 记录当前提交的文件清单与哈希，objects/ 下每个逻辑文件单独 AES-256-GCM 加密（每个对话、每个工作区文件、settings.json、key.json 等）。'
+              '同步时只传输哈希变化的文件，不再替换整包；合并按更新时间取新，并使用删除标记防止已删除的对话在别的设备上复活。'
+              '第一次同步某个网盘目录时，如果发现旧版 .lcpk 包会自动导入并迁移为新版本库。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
                 height: 1.5,
@@ -1077,19 +1116,35 @@ class _SettingsSyncPageState extends State<SettingsSyncPage> {
               decoration: const InputDecoration(labelText: '用户名'),
             ),
             const SizedBox(height: 10),
-            TextField(
-              controller: _webDavPassword,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: '密码',
-                hintText: '已保存的密码不会回显；留空表示不修改',
+            if (_hasWebDavPassword && !_editingWebDavPassword)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.key_rounded),
+                title: const Text('WebDAV 密码已设置'),
+                subtitle: const Text('已保存在本机 key.json，不再显示内容；需要更换时点右侧按钮'),
+                trailing: TextButton(
+                  onPressed: () => setState(() => _editingWebDavPassword = true),
+                  child: const Text('重新设置'),
+                ),
+              )
+            else
+              TextField(
+                controller: _webDavPassword,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
+                  labelText: _hasWebDavPassword ? '新的 WebDAV 密码' : '密码',
+                  hintText: _hasWebDavPassword
+                      ? '输入新的密码后保存即替换原密码'
+                      : '填写 WebDAV 账号的密码',
+                ),
               ),
-            ),
             const SizedBox(height: 10),
             TextField(
               controller: _fileName,
               decoration: const InputDecoration(
-                labelText: '同步包文件名',
+                labelText: '旧版同步包文件名（迁移用）',
                 hintText: 'litechat-sync.lcpk',
               ),
             ),

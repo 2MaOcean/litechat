@@ -67,11 +67,12 @@ class Provider {
     updatedAt: _int(j['updatedAt'], nowMs()),
   );
 
+  /// 注意：API Key 统一保存在 key.json（SecretStore），不随 settings.json 同步。
   Map<String, dynamic> toJson() => {
     'id': id,
     'name': name,
     'baseUrl': baseUrl,
-    'apiKey': apiKey,
+    'apiKey': '',
     'model': model,
     'models': models,
     'toolsEnabled': toolsEnabled,
@@ -80,11 +81,15 @@ class Provider {
     'updatedAt': updatedAt,
   };
 
-  Provider clone() => Provider.fromJson(toJson());
+  Provider clone() {
+    final copy = Provider.fromJson(toJson());
+    copy.apiKey = apiKey;
+    return copy;
+  }
 }
 
 /// 全局设置。设备私有的密钥（网盘令牌、WebDAV 密码、同步密码）不在这里，
-/// 它们保存在系统安全存储中，不会进入同步包。
+/// 它们保存在本机 key.json 中，不会进入同步数据。
 class AppSettings {
   AppSettings({
     this.schema = 1,

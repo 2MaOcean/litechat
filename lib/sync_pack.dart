@@ -77,10 +77,16 @@ class SyncPack {
     }
 
     final settings = data.settings.toJson();
-    if (!includeApiKeys && settings['providers'] is List) {
+    if (settings['providers'] is List) {
+      // Provider.toJson 不再包含 API Key（统一存 key.json）；手动导出的
+      // .lcpk / ZIP 仍按 includeApiKeys 决定是否把内存中的 Key 写进去。
       for (final p in settings['providers'] as List) {
         if (p is Map) {
-          p['apiKey'] = '';
+          final id = p['id']?.toString() ?? '';
+          final match = data.settings.providers.where((e) => e.id == id);
+          p['apiKey'] = includeApiKeys && match.isNotEmpty
+              ? match.first.apiKey
+              : '';
         }
       }
     }

@@ -19,6 +19,8 @@ class _WebSearchPageState extends State<WebSearchPage> {
   bool _obscure = true;
   bool _loading = true;
   bool _saving = false;
+  bool _hasKey = false;
+  bool _editing = false;
 
   @override
   void initState() {
@@ -30,8 +32,9 @@ class _WebSearchPageState extends State<WebSearchPage> {
     final controller = context.read<ChatController>();
     final saved = await controller.secrets.read(SecretStore.anySearchKey);
     if (!mounted) return;
+    // 已保存的 Key 不回显，只显示「已配置」状态。
     setState(() {
-      _key.text = saved ?? '';
+      _hasKey = saved != null && saved.trim().isNotEmpty;
       _loading = false;
     });
   }
@@ -46,14 +49,42 @@ class _WebSearchPageState extends State<WebSearchPage> {
     final controller = context.read<ChatController>();
     setState(() => _saving = true);
     final value = _key.text.trim();
-    if (value.isEmpty) {
+    if (value.isEmpty && !_hasKey) {
       await controller.secrets.delete(SecretStore.anySearchKey);
-    } else {
+    } else if (value.isNotEmpty) {
       await controller.secrets.write(SecretStore.anySearchKey, value);
     }
     if (!mounted) return;
-    setState(() => _saving = false);
-    showToast(context, value.isEmpty ? '已清除 Key，将使用匿名额度' : '已保存 AnySearch API Key');
+    setState(() {
+      _saving = false;
+      if (value.isNotEmpty) {
+        _hasKey = true;
+        _editing = false;
+        _key.clear();
+      }
+    });
+    showToast(context, value.isEmpty ? '未修改 Key' : '已保存 AnySearch API Key');
+
+  }
+
+  Future<void> _clearKey() async {
+    final controller = context.read<ChatController>();
+    final ok = await confirmDialog(
+      context,
+      title: '清除 AnySearch Key',
+      message: '清除后将使用匿名免费额度。',
+      confirmText: '清除',
+      destructive: true,
+    );
+    if (!ok) return;
+    await controller.secrets.delete(SecretStore.anySearchKey);
+    if (!mounted) return;
+    setState(() {
+      _hasKey = false;
+      _editing = false;
+      _key.clear();
+    });
+    showToast(context, '已清除 Key，将使用匿名额度');
   }
 
   Future<void> _openConsole() async {
@@ -82,28 +113,71 @@ class _WebSearchPageState extends State<WebSearchPage> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        TextField(
-                          controller: _key,
-                          obscureText: _obscure,
-                          autofillHints: const [AutofillHints.password],
-                          decoration: InputDecoration(
-                            labelText: 'AnySearch API Key（可选）',
-                            hintText: 'as_sk_... 留空则使用匿名额度',
-                            suffixIcon: IconButton(
-                              tooltip: _obscure ? '显示' : '隐藏',
-                              icon: Icon(
-                                _obscure
-                                    ? Icons.visibility_outlined
-                                    : Icons.visibility_off_outlined,
+                        if (_hasKey && !_editing)
+                          ListTile(
+                            contentPadding: EdgeInsets.zero,
+                            leading: const Icon(Icons.key_rounded),
+                            title: const Text('AnySearch API Key 已设置'),
+                            subtitle: const Text(
+                              '已保存在本机 key.json，不再显示内容；需要更换时点右侧按钮',
+                            ),
+                            trailing: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                TextButton(
+                                  onPressed: () => setState(() => _editing = true),
+                                  child: const Text('重新设置'),
+                                ),
+                                IconButton(
+                                  tooltip: '清除 Key',
+                                  icon: const Icon(Icons.delete_outline_rounded),
+                                  onPressed: _clearKey,
+                                ),
+                              ],
+                            ),
+                          )
+                        else ...[
+                          TextField(
+                            controller: _key,
+                            obscureText: _obscure,
+                            autofillHints: const [AutofillHints.password],
+                            autocorrect: false,
+                            enableSuggestions: false,
+                            decoration: InputDecoration(
+                              labelText: _hasKey
+                                  ? '新的 AnySearch API Key'
+                                  : 'AnySearch API Key（可选）',
+                              hintText: _hasKey
+                                  ? '输入新的 Key 后保存即替换原 Key'
+                                  : 'as_sk_... 留空则使用匿名额度',
+                              suffixIcon: IconButton(
+                                tooltip: _obscure ? '显示' : '隐藏',
+                                icon: Icon(
+                                  _obscure
+                                      ? Icons.visibility_outlined
+                                      : Icons.visibility_off_outlined,
+                                ),
+                                onPressed: () =>
+                                    setState(() => _obscure = !_obscure),
                               ),
-                              onPressed: () => setState(() => _obscure = !_obscure),
                             ),
                           ),
-                        ),
+                          if (_hasKey)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: TextButton(
+                                onPressed: () => setState(() {
+                                  _editing = false;
+                                  _key.clear();
+                                }),
+                                child: const Text('取消'),
+                              ),
+                            ),
+                        ],
                         const SizedBox(height: 10),
                         Text(
                           '留空时直接使用 AnySearch 的匿名免费额度（按 IP 计算，每日有限额，额满后需等次日 00:00 UTC 重置）。\n'
-                          '在 anysearch.com 注册后，可在控制台的 API Keys 页面创建 Key 并填在这里，使用账号额度。Key 只保存在本机的系统安全存储中，不会写入同步包。',
+                          '在 anysearch.com 注册后，可在控制台的 API Keys 页面创建 Key 并填在这里，使用账号额度。Key 统一保存在本机 key.json 中，开启同步 Key 时会随版本库加密同步。',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: theme.colorScheme.onSurfaceVariant,
                             height: 1.55,
@@ -112,12 +186,14 @@ class _WebSearchPageState extends State<WebSearchPage> {
                         const SizedBox(height: 14),
                         Row(
                           children: [
-                            FilledButton.icon(
-                              onPressed: _saving ? null : _save,
-                              icon: const Icon(Icons.save_outlined, size: 18),
-                              label: Text(_saving ? '保存中…' : '保存'),
-                            ),
-                            const SizedBox(width: 8),
+                            if (!_hasKey || _editing) ...[
+                              FilledButton.icon(
+                                onPressed: _saving ? null : _save,
+                                icon: const Icon(Icons.save_outlined, size: 18),
+                                label: Text(_saving ? '保存中…' : '保存'),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
                             TextButton(
                               onPressed: _saving ? null : _openConsole,
                               child: const Text('打开 anysearch.com'),

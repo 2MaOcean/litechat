@@ -75,6 +75,26 @@ class ChatController extends ChangeNotifier {
   /// 最近一次局域网同步/冲突解决的结果文字（供对话框显示）。
   String? lastSyncMessage;
 
+  /// 各服务商 API Key 是否已经配置（界面只显示状态，不回显密钥）。
+  final Map<String, bool> _providerKeySet = <String, bool>{};
+
+  bool providerHasKey(String providerId) =>
+      _providerKeySet[providerId] ?? false;
+
+  Future<void> refreshProviderKeyStatus(String providerId) async {
+    final key = await secrets.read(SecretStore.providerKey(providerId));
+    _providerKeySet[providerId] = key != null && key.trim().isNotEmpty;
+    notifyListeners();
+  }
+
+  Future<void> refreshAllProviderKeyStatus() async {
+    for (final p in data.settings.providers) {
+      final key = await secrets.read(SecretStore.providerKey(p.id));
+      _providerKeySet[p.id] = key != null && key.trim().isNotEmpty;
+    }
+    notifyListeners();
+  }
+
   /// 用户在冲突弹窗里选“稍后处理”后，后台自动同步不再反复弹窗，
   /// 直到用户手动执行一次同步。
   bool suppressAutoConflictDialog = false;
@@ -92,6 +112,8 @@ class ChatController extends ChangeNotifier {
     if (data.deviceId.isEmpty) {
       data.deviceId = 'dev-${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}';
     }
+    await _loadProviderKeys();
+    await refreshAllProviderKeyStatus();
     await store.saveMeta(data);
     await refreshImageAvailability();
     notifyListeners();
@@ -102,6 +124,26 @@ class ChatController extends ChangeNotifier {
     if (data.settings.lanSyncEnabled) {
       unawaited(restoreLanServer());
     }
+  }
+
+  /// 从 key.json 把各服务商的 API Key 填入内存中的 Provider（key.json 是唯一来源）。
+  /// 旧版本把 Key 存在 settings.json 里；首次发现时迁移到 key.json，不丢用户数据。
+  Future<void> _loadProviderKeys() async {
+    for (final p in data.settings.providers) {
+      final stored = await secrets.read(SecretStore.providerKey(p.id));
+      if (stored != null && stored.isNotEmpty) {
+        p.apiKey = stored;
+        continue;
+      }
+      if (p.apiKey.trim().isNotEmpty) {
+        await secrets.write(SecretStore.providerKey(p.id), p.apiKey.trim());
+        p.apiKey = p.apiKey.trim();
+      } else {
+        p.apiKey = '';
+      }
+    }
+    // 迁移后删除 settings.json 中的明文 Key（toJson 已不写出，但旧文件还在）。
+    // 由下一次 saveMeta 覆盖写入，这里不额外写盘。
   }
 
   Future<void> _autoSync() async {
@@ -1287,6 +1329,15 @@ class ChatController extends ChangeNotifier {
   // ---------- 服务商 ----------
 
   Future<void> saveProvider(Provider provider) async {
+    // API Key 只存 key.json，不进入 settings.json / 同步数据。
+    final key = provider.apiKey.trim();
+    if (key.isEmpty) {
+      await secrets.delete(SecretStore.providerKey(provider.id));
+      _providerKeySet[provider.id] = false;
+    } else {
+      await secrets.write(SecretStore.providerKey(provider.id), key);
+      _providerKeySet[provider.id] = true;
+    }
     provider.updatedAt = nowMs();
     final index = data.settings.providers.indexWhere((p) => p.id == provider.id);
     if (index >= 0) {
@@ -1303,6 +1354,8 @@ class ChatController extends ChangeNotifier {
   }
 
   Future<void> deleteProvider(Provider provider) async {
+    await secrets.delete(SecretStore.providerKey(provider.id));
+    _providerKeySet.remove(provider.id);
     data.settings.providers.removeWhere((p) => p.id == provider.id);
     data.tombstones.markDeleted('providers', provider.id, nowMs());
     if (data.settings.activeProviderId == provider.id) {
@@ -1353,6 +1406,10 @@ class ChatController extends ChangeNotifier {
       // 仅上传本地新改动时不必打断当前界面。
       if (result.downloaded) {
         await reloadFromDisk(keepActiveConversation: true);
+      } else {
+        // 云端可能更新了 key.json：把新 Key 读回内存中的服务商。
+        await _loadProviderKeys();
+        await refreshAllProviderKeyStatus();
       }
       if (!silent) notifyListeners();
       return result;
@@ -1375,6 +1432,7 @@ class ChatController extends ChangeNotifier {
     final activeId = activeConversationId;
     final activeProvider = data.settings.activeProviderId;
     data = await store.load();
+    await _loadProviderKeys();
     if (keepActiveConversation &&
         activeId != null &&
         data.conversationById(activeId) != null) {
@@ -1820,6 +1878,16 @@ class ChatController extends ChangeNotifier {
     return SyncPack.buildZip(data, includeApiKeys: includeApiKeys);
   }
 
+  /// 导入/恢复的数据里可能带着旧包的 provider API Key：统一迁移到 key.json。
+  Future<void> _adoptProviderKeys() async {
+    for (final p in data.settings.providers) {
+      final key = p.apiKey.trim();
+      if (key.isNotEmpty) {
+        await secrets.write(SecretStore.providerKey(p.id), key);
+      }
+    }
+  }
+
   /// 手动导入：先解密/解压，再与本地合并。
   Future<String> importPack(Uint8List bytes, {String? password}) async {
     final AppData incoming;
@@ -1838,6 +1906,7 @@ class ChatController extends ChangeNotifier {
     }
     final merged = MergeEngine.merge(data, incoming);
     data = merged;
+    await _adoptProviderKeys();
     await store.saveAll(data);
     if (activeConversationId != null &&
         data.conversationById(activeConversationId) == null) {
@@ -1845,6 +1914,7 @@ class ChatController extends ChangeNotifier {
           ? null
           : conversations.first.id;
     }
+    await refreshAllProviderKeyStatus();
     notifyListeners();
     return '已导入并合并：${data.conversations.length} 个对话，${data.memories.length} 条记忆';
   }
@@ -1854,7 +1924,9 @@ class ChatController extends ChangeNotifier {
     final deviceId = data.deviceId;
     final merged = incoming.cloneForDevice(deviceId);
     data = merged;
+    await _adoptProviderKeys();
     await store.saveAll(data);
+    await refreshAllProviderKeyStatus();
     if (activeConversationId != null &&
         data.conversationById(activeConversationId) == null) {
       activeConversationId = data.conversations.isEmpty

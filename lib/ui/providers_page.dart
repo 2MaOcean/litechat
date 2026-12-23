@@ -5,6 +5,7 @@ import 'package:provider/provider.dart' hide Provider;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models.dart';
+import '../secrets.dart';
 import '../subscription_auth.dart';
 import '../state.dart';
 import 'common.dart';
@@ -121,6 +122,7 @@ class ProvidersPage extends StatelessWidget {
                             itemBuilder: (_) => const [
                               PopupMenuItem(value: 'edit', child: Text('编辑')),
                               PopupMenuItem(value: 'test', child: Text('获取模型列表')),
+                              PopupMenuItem(value: 'clearKey', child: Text('清除 API Key')),
                               PopupMenuItem(value: 'delete', child: Text('删除')),
                             ],
                           ),
@@ -131,7 +133,7 @@ class ProvidersPage extends StatelessWidget {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
                   child: Text(
-                    '提示：API Key 保存在本机安全存储中；开启「同步包包含 API Key」后，Key 会随加密同步包一起同步到其他设备（同步包以你的同步密码加密）。',
+                    '提示：所有 API Key 统一保存在本机 key.json 中，同步时随版本库的 key.json 加密同步到其他设备；界面不再回显已保存的 Key。',
                     style: Theme.of(context).textTheme.bodySmall?.copyWith(
                       color: Theme.of(context).colorScheme.onSurfaceVariant,
                     ),
@@ -154,6 +156,21 @@ class ProvidersPage extends StatelessWidget {
         break;
       case 'test':
         await _fetchModels(context, controller, p);
+        break;
+      case 'clearKey':
+        final ok = await confirmDialog(
+          context,
+          title: '清除 API Key',
+          message: '确定清除「${p.name}」保存在 key.json 中的 API Key 吗？',
+          confirmText: '清除',
+          destructive: true,
+        );
+        if (!ok) return;
+        await controller.secrets.delete(SecretStore.providerKey(p.id));
+        await controller.refreshProviderKeyStatus(p.id);
+        final refreshed = p.clone()..apiKey = '';
+        await controller.saveProvider(refreshed);
+        if (context.mounted) showToast(context, '已清除 API Key');
         break;
       case 'delete':
         final ok = await confirmDialog(
@@ -216,6 +233,9 @@ class ProvidersPage extends StatelessWidget {
         builder: (_) => ProviderEditPage(existing: existing),
       ),
     );
+    if (existing != null) {
+      await controller.refreshProviderKeyStatus(existing.id);
+    }
   }
 }
 
@@ -296,6 +316,8 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
   String? _signedInLabel;
   bool _loginBusy = false;
   Completer<void>? _loginCancel;
+  bool _hasStoredKey = false;
+  bool _editingKey = false;
 
   @override
   void initState() {
@@ -303,13 +325,23 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
     final e = widget.existing;
     _name = TextEditingController(text: e?.name ?? '');
     _baseUrl = TextEditingController(text: e?.baseUrl ?? '');
-    _apiKey = TextEditingController(text: e?.apiKey ?? '');
+    // 已保存的 API Key 不回显；输入框只用于重新设置。
+    _apiKey = TextEditingController();
     _model = TextEditingController(text: e?.model ?? '');
     _modelsText = TextEditingController(text: e?.models.join('\n') ?? '');
     _toolsEnabled = e?.toolsEnabled ?? true;
     _format = e?.format ?? 'openai';
     _authMode = e?.authMode ?? 'apiKey';
+    _hasStoredKey = e != null && e.apiKey.trim().isNotEmpty;
     _loadLoginLabel();
+    if (e != null && e.apiKey.trim().isEmpty) {
+      final controller = context.read<ChatController>();
+      controller.secrets.read(SecretStore.providerKey(e.id)).then((key) {
+        if (mounted) {
+          setState(() => _hasStoredKey = key != null && key.trim().isNotEmpty);
+        }
+      });
+    }
   }
 
   Future<void> _loadLoginLabel() async {
@@ -336,7 +368,11 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
     final provider = existing?.clone() ?? Provider(id: newId(), name: '', baseUrl: '');
     provider.name = _name.text.trim().isEmpty ? '未命名服务' : _name.text.trim();
     provider.baseUrl = _baseUrl.text.trim();
-    provider.apiKey = _apiKey.text.trim();
+    // 没有重新输入时保留原 API Key（来自 key.json）。
+    final typedKey = _apiKey.text.trim();
+    if (typedKey.isNotEmpty) {
+      provider.apiKey = typedKey;
+    }
     provider.model = _model.text.trim();
     provider.models = _modelsText.text
         .split('\n')
@@ -648,8 +684,8 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
                     const SizedBox(height: 6),
                     Text(
                       _authMode == 'openai-oauth'
-                          ? '使用 ChatGPT Plus / Pro 订阅额度（与 Codex CLI 相同的 OAuth 公共客户端）。订阅登录数据只保存在本机安全存储中，不会进入同步包。'
-                          : '使用 Claude Pro / Max 订阅额度（与 Claude Code 相同的 OAuth）。登录时在浏览器页面授权后，把页面显示的授权码粘贴回来。订阅登录数据只保存在本机安全存储中。',
+                          ? '使用 ChatGPT Plus / Pro 订阅额度（与 Codex CLI 相同的 OAuth 公共客户端）。订阅登录令牌只保存在本机 key.json 中，不会进入同步。'
+                          : '使用 Claude Pro / Max 订阅额度（与 Claude Code 相同的 OAuth）。登录时在浏览器页面授权后，把页面显示的授权码粘贴回来。订阅登录令牌只保存在本机 key.json 中，不会进入同步。',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: theme.colorScheme.onSurfaceVariant,
                         height: 1.45,
@@ -661,14 +697,46 @@ class _ProviderEditPageState extends State<ProviderEditPage> {
             ),
           ] else ...[
             const SizedBox(height: 12),
-            TextField(
-              controller: _apiKey,
-              obscureText: true,
-              decoration: const InputDecoration(
-                labelText: 'API Key',
-                hintText: 'sk-…（本地模型可留空）',
+            if (_hasStoredKey && !_editingKey)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.key_rounded),
+                title: const Text('API Key 已设置'),
+                subtitle: const Text('已保存在本机 key.json，不再显示内容；需要更换时点右侧按钮'),
+                trailing: TextButton(
+                  onPressed: () => setState(() => _editingKey = true),
+                  child: const Text('重新设置'),
+                ),
+              )
+            else ...[
+              TextField(
+                controller: _apiKey,
+                obscureText: true,
+                autocorrect: false,
+                enableSuggestions: false,
+                decoration: InputDecoration(
+                  labelText: _hasStoredKey ? '新的 API Key' : 'API Key',
+                  hintText: _hasStoredKey
+                      ? '输入新的 Key 后保存即替换原 Key'
+                      : 'sk-…（本地模型可留空）',
+                  helperText: _hasStoredKey
+                      ? '留空保存不会清除已设置的 Key；要清除请在服务商列表里操作'
+                      : null,
+                  helperMaxLines: 2,
+                ),
               ),
-            ),
+              if (_hasStoredKey)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () => setState(() {
+                      _editingKey = false;
+                      _apiKey.clear();
+                    }),
+                    child: const Text('取消'),
+                  ),
+                ),
+            ],
           ],
           const SizedBox(height: 12),
           Row(
