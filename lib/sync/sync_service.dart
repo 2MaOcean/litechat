@@ -423,14 +423,19 @@ class SyncService {
         baseManifest: remoteManifest,
         snapshot: mergedSnapshot,
       );
-      await saveLocal(merged);
+      // 合并结果与本地不同（远端带来了新改动，或冲突已按选择处理）时，
+      // 才需要写回磁盘并让界面重新加载。
+      final mergedChanged =
+          jsonEncode(merged.toJsonForCompare()) !=
+          jsonEncode(local.toJsonForCompare());
+      if (mergedChanged) await saveLocal(merged);
       await saveBaseline(merged);
       await secrets.write(SecretStore.syncManifestKey, upload.manifestHash);
       await secrets.write(SecretStore.lastSyncKey, '${nowMs()}');
       final changed = upload.uploaded > 0 || upload.manifestChanged;
       final result = SyncResult(
         uploaded: changed,
-        downloaded: remoteData.downloaded > 0,
+        downloaded: mergedChanged,
         merged: true,
         uploadedFiles: upload.uploaded,
         downloadedFiles: remoteData.downloaded,
